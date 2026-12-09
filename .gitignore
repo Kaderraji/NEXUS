@@ -7,3 +7,7 @@ __pycache__/
 
 # Agent session transcripts exported by the client
 freebuff-chat-*.md
+
+# Local-only agent files (already tracked by design)
+AGENTS.md
+docs/MEMORY.md
