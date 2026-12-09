@@ -1,0 +1,12 @@
+[3974423:3974423:1209/182401.710596:ERROR:media/gpu/vaapi/vaapi_wrapper.cc:1793] vaInitialize failed: unknown libva error
+Opening in existing browser session.
+[3974654:3974654:0100/000000.634163:ERROR:content/zygote/zygote_linux.cc:662] write: Broken pipe (32)
+[1:1:0100/000000.638831:ERROR:content/zygote/zygote_main_linux.cc:197] Failed sending zygote boot message: Broken pipe (32)
+Opening in existing browser session.
+[3974775:3974775:0100/000000.707782:ERROR:content/zygote/zygote_linux.cc:662] write: Broken pipe (32)
+[1:1:0100/000000.709649:ERROR:content/zygote/zygote_main_linux.cc:197] Failed sending zygote boot message: Broken pipe (32)
+Created TensorFlow Lite XNNPACK delegate for CPU.
+[3974370:3974370:1209/182438.703618:ERROR:content/common/zygote/zygote_communication_linux.cc:318] Failed to send GetTerminationStatus message to zygote: Broken pipe (32)
+[1209/182438.716194:ERROR:third_party/crashpad/crashpad/snapshot/elf/elf_dynamic_array_reader.h:64] tag not found
+[3974370:3974370:1209/182438.727290:ERROR:content/common/zygote/zygote_communication_linux.cc:318] Failed to send GetTerminationStatus message to zygote: Broken pipe (32)
+[3974370:3974370:1209/182438.729118:ERROR:content/common/zygote/zygote_communication_linux.cc:318] Failed to send GetTerminationStatus message to zygote: Broken pipe (32)

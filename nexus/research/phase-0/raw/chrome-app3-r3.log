@@ -1,0 +1,5 @@
+
+DevTools listening on ws://127.0.0.1:9730/devtools/browser/a39e5e66-1c8f-4469-9e2d-da0e2416d61d
+[3738586:3738586:1209/172441.639356:ERROR:gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc:1339] []Automatic fallback to software WebGL has been deprecated. Please use the --enable-unsafe-swiftshader flag to opt in to lower security guarantees for trusted content.
+[3738586:3738586:1209/172442.484654:ERROR:gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc:1339] []Automatic fallback to software WebGL has been deprecated. Please use the --enable-unsafe-swiftshader flag to opt in to lower security guarantees for trusted content.
+Created TensorFlow Lite XNNPACK delegate for CPU.

@@ -1,0 +1,124 @@
+{
+  "timestamp": "2026-12-09T17:32:29+0000",
+  "root_pid": 3765140,
+  "settle_s": 30.0,
+  "window_s": 10.0,
+  "totals": {
+    "pss_mib": 1674.7,
+    "rss_mib_sum": 2782.0,
+    "uss_mib": 1506.5,
+    "cpu_percent_one_core": 32.4,
+    "processes": 12,
+    "alive": 9
+  },
+  "per_process": [
+    {
+      "pid": 3765626,
+      "comm": "WebKitWebProces",
+      "rss_kb": 551112,
+      "pss_kb": 394881,
+      "uss_kb": 369488,
+      "cpu_ticks": 28,
+      "alive": true
+    },
+    {
+      "pid": 3765629,
+      "comm": "WebKitWebProces",
+      "rss_kb": 527540,
+      "pss_kb": 374728,
+      "uss_kb": 350584,
+      "cpu_ticks": 4,
+      "alive": true
+    },
+    {
+      "pid": 3765672,
+      "comm": "WebKitWebProces",
+      "rss_kb": 467588,
+      "pss_kb": 312751,
+      "uss_kb": 288356,
+      "cpu_ticks": 21,
+      "alive": true
+    },
+    {
+      "pid": 3765292,
+      "comm": "WebKitWebProces",
+      "rss_kb": 371016,
+      "pss_kb": 214754,
+      "uss_kb": 190224,
+      "cpu_ticks": 88,
+      "alive": true
+    },
+    {
+      "pid": 3765294,
+      "comm": "WebKitWebProces",
+      "rss_kb": 295980,
+      "pss_kb": 145701,
+      "uss_kb": 123048,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3765140,
+      "comm": "python3",
+      "rss_kb": 211872,
+      "pss_kb": 99354,
+      "uss_kb": 81292,
+      "cpu_ticks": 152,
+      "alive": true
+    },
+    {
+      "pid": 3766648,
+      "comm": "WebKitWebProces",
+      "rss_kb": 142200,
+      "pss_kb": 68868,
+      "uss_kb": 59100,
+      "cpu_ticks": 4,
+      "alive": true
+    },
+    {
+      "pid": 3765185,
+      "comm": "WebKitNetworkPr",
+      "rss_kb": 110160,
+      "pss_kb": 61274,
+      "uss_kb": 54848,
+      "cpu_ticks": 27,
+      "alive": true
+    },
+    {
+      "pid": 3765290,
+      "comm": "WebKitWebProces",
+      "rss_kb": 171284,
+      "pss_kb": 42617,
+      "uss_kb": 25732,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3765203,
+      "comm": "bwrap",
+      "rss_kb": 0,
+      "pss_kb": 0,
+      "uss_kb": 0,
+      "cpu_ticks": 0,
+      "alive": false
+    },
+    {
+      "pid": 3765204,
+      "comm": "bwrap",
+      "rss_kb": 0,
+      "pss_kb": 0,
+      "uss_kb": 0,
+      "cpu_ticks": 0,
+      "alive": false
+    },
+    {
+      "pid": 3765205,
+      "comm": "glycin-svg",
+      "rss_kb": 0,
+      "pss_kb": 0,
+      "uss_kb": 0,
+      "cpu_ticks": 0,
+      "alive": false
+    }
+  ]
+}

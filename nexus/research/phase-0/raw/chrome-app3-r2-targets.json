@@ -1,0 +1,30 @@
+{"url":"https://www.youtube.com","target":{
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@03768130ff041b65ae5b9ec12e4f1902756ffb44/inspector.html?ws=127.0.0.1:9326/devtools/page/4A30D15E269EFCB94FFA37AF0AE330FB",
+   "id": "4A30D15E269EFCB94FFA37AF0AE330FB",
+   "title": "",
+   "type": "page",
+   "url": "https://www.youtube.com/",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9326/devtools/page/4A30D15E269EFCB94FFA37AF0AE330FB"
+}
+}
+{"url":"https://discord.com/app","target":{
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@03768130ff041b65ae5b9ec12e4f1902756ffb44/inspector.html?ws=127.0.0.1:9326/devtools/page/D79067ABC16E7D7104D18498C92CF287",
+   "id": "D79067ABC16E7D7104D18498C92CF287",
+   "title": "",
+   "type": "page",
+   "url": "https://discord.com/app",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9326/devtools/page/D79067ABC16E7D7104D18498C92CF287"
+}
+}
+{"url":"https://web.telegram.org","target":{
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@03768130ff041b65ae5b9ec12e4f1902756ffb44/inspector.html?ws=127.0.0.1:9326/devtools/page/79877F71D087E1A388B690E3A9B42CF2",
+   "id": "79877F71D087E1A388B690E3A9B42CF2",
+   "title": "",
+   "type": "page",
+   "url": "https://web.telegram.org/",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9326/devtools/page/79877F71D087E1A388B690E3A9B42CF2"
+}
+}

@@ -1,0 +1,79 @@
+{
+  "timestamp": "2026-12-09T17:28:26+0000",
+  "root_pid": 3752340,
+  "settle_s": 25.0,
+  "window_s": 8.0,
+  "totals": {
+    "pss_mib": 652.3,
+    "rss_mib_sum": 950.2,
+    "uss_mib": 548.3,
+    "cpu_percent_one_core": 29.0,
+    "processes": 7,
+    "alive": 7
+  },
+  "per_process": [
+    {
+      "pid": 3752684,
+      "comm": "WebKitWebProces",
+      "rss_kb": 589516,
+      "pss_kb": 487896,
+      "uss_kb": 447068,
+      "cpu_ticks": 134,
+      "alive": true
+    },
+    {
+      "pid": 3752340,
+      "comm": "python3",
+      "rss_kb": 193968,
+      "pss_kb": 96631,
+      "uss_kb": 64252,
+      "cpu_ticks": 98,
+      "alive": true
+    },
+    {
+      "pid": 3752482,
+      "comm": "WebKitNetworkPr",
+      "rss_kb": 80740,
+      "pss_kb": 38433,
+      "uss_kb": 27212,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3753056,
+      "comm": "WebKitWebProces",
+      "rss_kb": 87588,
+      "pss_kb": 36263,
+      "uss_kb": 15364,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3752502,
+      "comm": "glycin-svg",
+      "rss_kb": 17352,
+      "pss_kb": 8387,
+      "uss_kb": 7388,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3752501,
+      "comm": "bwrap",
+      "rss_kb": 1448,
+      "pss_kb": 207,
+      "uss_kb": 136,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3752500,
+      "comm": "bwrap",
+      "rss_kb": 2364,
+      "pss_kb": 136,
+      "uss_kb": 44,
+      "cpu_ticks": 0,
+      "alive": true
+    }
+  ]
+}

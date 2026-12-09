@@ -1,0 +1,14 @@
+{
+  "label": "smoke",
+  "engine": "WebKit2GTK-4.1",
+  "urls": [
+    "https://example.com"
+  ],
+  "loads": {
+    "https://example.com": {
+      "load_ms": 1561,
+      "failed": null
+    }
+  },
+  "timestamp": "2026-12-09T17:15:13+0000"
+}

@@ -1,0 +1,25 @@
+{
+  "engine": "WebKitGTK-6.0",
+  "host": "rust-gtk4",
+  "label": "smoke3",
+  "loads": {
+    "https://www.reddit.com": {
+      "failed": null,
+      "load_ms": 384.998669
+    },
+    "https://www.wikipedia.org": {
+      "failed": null,
+      "load_ms": null
+    },
+    "https://www.youtube.com": {
+      "failed": null,
+      "load_ms": 4422.5038540000005
+    }
+  },
+  "pid": 3958319,
+  "urls": [
+    "https://www.youtube.com",
+    "https://www.wikipedia.org",
+    "https://www.reddit.com"
+  ]
+}

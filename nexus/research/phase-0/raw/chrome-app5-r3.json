@@ -1,0 +1,187 @@
+{
+  "timestamp": "2026-12-09T17:27:32+0000",
+  "root_pid": 3747184,
+  "settle_s": 30.0,
+  "window_s": 10.0,
+  "totals": {
+    "pss_mib": 885.4,
+    "rss_mib_sum": 2296.2,
+    "uss_mib": 664.0,
+    "cpu_percent_one_core": 39.4,
+    "processes": 19,
+    "alive": 18
+  },
+  "per_process": [
+    {
+      "pid": 3747441,
+      "comm": "chrome",
+      "rss_kb": 277816,
+      "pss_kb": 150640,
+      "uss_kb": 131384,
+      "cpu_ticks": 24,
+      "alive": true
+    },
+    {
+      "pid": 3747184,
+      "comm": "chrome",
+      "rss_kb": 262748,
+      "pss_kb": 139189,
+      "uss_kb": 111408,
+      "cpu_ticks": 154,
+      "alive": true
+    },
+    {
+      "pid": 3747452,
+      "comm": "chrome",
+      "rss_kb": 256520,
+      "pss_kb": 128677,
+      "uss_kb": 109004,
+      "cpu_ticks": 42,
+      "alive": true
+    },
+    {
+      "pid": 3747381,
+      "comm": "chrome",
+      "rss_kb": 244340,
+      "pss_kb": 116889,
+      "uss_kb": 96576,
+      "cpu_ticks": 1,
+      "alive": true
+    },
+    {
+      "pid": 3747426,
+      "comm": "chrome",
+      "rss_kb": 179876,
+      "pss_kb": 80204,
+      "uss_kb": 69380,
+      "cpu_ticks": 39,
+      "alive": true
+    },
+    {
+      "pid": 3747789,
+      "comm": "chrome",
+      "rss_kb": 158620,
+      "pss_kb": 64250,
+      "uss_kb": 53752,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747243,
+      "comm": "chrome",
+      "rss_kb": 136856,
+      "pss_kb": 45377,
+      "uss_kb": 28112,
+      "cpu_ticks": 107,
+      "alive": true
+    },
+    {
+      "pid": 3747496,
+      "comm": "chrome",
+      "rss_kb": 167996,
+      "pss_kb": 45013,
+      "uss_kb": 26092,
+      "cpu_ticks": 6,
+      "alive": true
+    },
+    {
+      "pid": 3747232,
+      "comm": "chrome",
+      "rss_kb": 106876,
+      "pss_kb": 39491,
+      "uss_kb": 22356,
+      "cpu_ticks": 20,
+      "alive": true
+    },
+    {
+      "pid": 3747280,
+      "comm": "chrome",
+      "rss_kb": 132892,
+      "pss_kb": 26536,
+      "uss_kb": 14328,
+      "cpu_ticks": 1,
+      "alive": true
+    },
+    {
+      "pid": 3747201,
+      "comm": "chrome",
+      "rss_kb": 75736,
+      "pss_kb": 19020,
+      "uss_kb": 748,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747292,
+      "comm": "chrome",
+      "rss_kb": 103164,
+      "pss_kb": 15678,
+      "uss_kb": 6748,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747202,
+      "comm": "chrome",
+      "rss_kb": 76640,
+      "pss_kb": 12199,
+      "uss_kb": 160,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747861,
+      "comm": "chrome",
+      "rss_kb": 79616,
+      "pss_kb": 11205,
+      "uss_kb": 5240,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747266,
+      "comm": "chrome",
+      "rss_kb": 56800,
+      "pss_kb": 6517,
+      "uss_kb": 1692,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747204,
+      "comm": "chrome",
+      "rss_kb": 19976,
+      "pss_kb": 2008,
+      "uss_kb": 268,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747191,
+      "comm": "cat",
+      "rss_kb": 7540,
+      "pss_kb": 1924,
+      "uss_kb": 1420,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747190,
+      "comm": "cat",
+      "rss_kb": 7292,
+      "pss_kb": 1785,
+      "uss_kb": 1316,
+      "cpu_ticks": 0,
+      "alive": true
+    },
+    {
+      "pid": 3747642,
+      "comm": "chrome",
+      "rss_kb": 0,
+      "pss_kb": 0,
+      "uss_kb": 0,
+      "cpu_ticks": 0,
+      "alive": false
+    }
+  ]
+}

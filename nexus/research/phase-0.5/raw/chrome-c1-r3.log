@@ -1,0 +1,2 @@
+[3972845:3972845:1209/182323.678428:ERROR:media/gpu/vaapi/vaapi_wrapper.cc:1793] vaInitialize failed: unknown libva error
+Created TensorFlow Lite XNNPACK delegate for CPU.

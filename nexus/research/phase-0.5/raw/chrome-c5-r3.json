@@ -1,0 +1,17 @@
+{
+  "label": "c5-r3",
+  "timestamp": "2026-12-09T18:28:49+0000",
+  "duration_s": 35.0,
+  "sample_count": 5,
+  "pss_mib_mean": 943.9,
+  "pss_mib_peak": 997.2,
+  "pss_mib_final": 913.6,
+  "uss_mib": 662.3,
+  "rss_mib_sum": 2328.0,
+  "cpu_percent_one_core": 42.5,
+  "processes": 16,
+  "sys_mem_available_mib_before": 3633.0,
+  "sys_mem_available_mib_after": 4556.0,
+  "swap_used_mib_before": 4241.0,
+  "swap_used_mib_after": 4237.0
+}

@@ -1,0 +1,39 @@
+{
+  "label": "loads6",
+  "engine": "WebKit2GTK-4.1",
+  "urls": [
+    "https://web.whatsapp.com",
+    "https://web.telegram.org",
+    "https://mail.google.com",
+    "https://meet.google.com",
+    "https://www.youtube.com",
+    "https://discord.com/app"
+  ],
+  "loads": {
+    "https://web.whatsapp.com": {
+      "load_ms": 10193,
+      "failed": null
+    },
+    "https://web.telegram.org": {
+      "load_ms": 5247,
+      "failed": null
+    },
+    "https://mail.google.com": {
+      "load_ms": 14662,
+      "failed": null
+    },
+    "https://meet.google.com": {
+      "load_ms": null,
+      "failed": null
+    },
+    "https://www.youtube.com": {
+      "load_ms": 9974,
+      "failed": null
+    },
+    "https://discord.com/app": {
+      "load_ms": 5925,
+      "failed": null
+    }
+  },
+  "timestamp": "2026-12-09T17:35:39+0000"
+}

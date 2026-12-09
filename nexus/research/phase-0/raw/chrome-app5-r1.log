@@ -1,0 +1,7 @@
+
+DevTools listening on ws://127.0.0.1:9758/devtools/browser/890a1a11-89a1-4831-9378-5ec0bdecfe33
+[3740414:3740414:1209/172535.423685:ERROR:gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc:1339] []Automatic fallback to software WebGL has been deprecated. Please use the --enable-unsafe-swiftshader flag to opt in to lower security guarantees for trusted content.
+Created TensorFlow Lite XNNPACK delegate for CPU.
+[3740414:3740414:1209/172545.824397:ERROR:gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc:1339] []Automatic fallback to software WebGL has been deprecated. Please use the --enable-unsafe-swiftshader flag to opt in to lower security guarantees for trusted content.
+[3740414:3740414:1209/172545.832753:ERROR:gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc:1339] []Automatic fallback to software WebGL has been deprecated. Please use the --enable-unsafe-swiftshader flag to opt in to lower security guarantees for trusted content.
+[3740414:3740414:1209/172545.845662:ERROR:gpu/command_buffer/service/gl_utils.cc:431] [.WebGL-0x2f4c003dae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels

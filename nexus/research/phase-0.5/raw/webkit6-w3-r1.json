@@ -1,0 +1,17 @@
+{
+  "label": "w3-r1",
+  "timestamp": "2026-12-09T18:38:33+0000",
+  "duration_s": 35.0,
+  "sample_count": 5,
+  "pss_mib_mean": 1163.6,
+  "pss_mib_peak": 1189.5,
+  "pss_mib_final": 1189.5,
+  "uss_mib": 1032.7,
+  "rss_mib_sum": 1887.0,
+  "cpu_percent_one_core": 67.2,
+  "processes": 26,
+  "sys_mem_available_mib_before": 5103.0,
+  "sys_mem_available_mib_after": 4105.0,
+  "swap_used_mib_before": 4246.0,
+  "swap_used_mib_after": 4234.0
+}

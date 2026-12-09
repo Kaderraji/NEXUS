@@ -1,0 +1,9 @@
+# Rust build output (557 MB; never commit)
+nexus/research/phase-0.5/target/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Agent session transcripts exported by the client
+freebuff-chat-*.md

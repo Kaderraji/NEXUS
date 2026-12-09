@@ -1,0 +1,50 @@
+{"url":"https://www.youtube.com","target":{
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@03768130ff041b65ae5b9ec12e4f1902756ffb44/inspector.html?ws=127.0.0.1:9378/devtools/page/24CADA26528F51993DD0291B07194F97",
+   "id": "24CADA26528F51993DD0291B07194F97",
+   "title": "",
+   "type": "page",
+   "url": "https://www.youtube.com/",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9378/devtools/page/24CADA26528F51993DD0291B07194F97"
+}
+}
+{"url":"https://discord.com/app","target":{
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@03768130ff041b65ae5b9ec12e4f1902756ffb44/inspector.html?ws=127.0.0.1:9378/devtools/page/8C3F1C8914FF45448F04ED986E58DF7C",
+   "id": "8C3F1C8914FF45448F04ED986E58DF7C",
+   "title": "",
+   "type": "page",
+   "url": "https://discord.com/app",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9378/devtools/page/8C3F1C8914FF45448F04ED986E58DF7C"
+}
+}
+{"url":"https://web.telegram.org","target":{
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@03768130ff041b65ae5b9ec12e4f1902756ffb44/inspector.html?ws=127.0.0.1:9378/devtools/page/8C8799C06BDA0E81C47384146F7521D6",
+   "id": "8C8799C06BDA0E81C47384146F7521D6",
+   "title": "",
+   "type": "page",
+   "url": "https://web.telegram.org/",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9378/devtools/page/8C8799C06BDA0E81C47384146F7521D6"
+}
+}
+{"url":"https://web.whatsapp.com","target":{
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@03768130ff041b65ae5b9ec12e4f1902756ffb44/inspector.html?ws=127.0.0.1:9378/devtools/page/A666CBF3870012CE1B2E5853FCB6A10C",
+   "id": "A666CBF3870012CE1B2E5853FCB6A10C",
+   "title": "",
+   "type": "page",
+   "url": "https://web.whatsapp.com/",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9378/devtools/page/A666CBF3870012CE1B2E5853FCB6A10C"
+}
+}
+{"url":"https://mail.google.com","target":{
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@03768130ff041b65ae5b9ec12e4f1902756ffb44/inspector.html?ws=127.0.0.1:9378/devtools/page/2FEEED8B4785A9A8C0994422272278FD",
+   "id": "2FEEED8B4785A9A8C0994422272278FD",
+   "title": "",
+   "type": "page",
+   "url": "https://mail.google.com/",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9378/devtools/page/2FEEED8B4785A9A8C0994422272278FD"
+}
+}

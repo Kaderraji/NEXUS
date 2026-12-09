@@ -1,0 +1,15 @@
+{
+  "engine": "WebKitGTK-6.0",
+  "host": "rust-gtk4",
+  "label": "smoke",
+  "loads": {
+    "https://example.com": {
+      "failed": null,
+      "load_ms": 2012.23946
+    }
+  },
+  "pid": 3952908,
+  "urls": [
+    "https://example.com"
+  ]
+}
