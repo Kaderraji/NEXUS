@@ -26,7 +26,9 @@ the harness does not use it).
 ## 2. Commands
 
 Run from the repo root. Nothing needs installing; GTK4/WebKitGTK dev packages
-are already present.
+are already present. A **cold** build still downloads crates from crates.io
+(several minutes on this host, and it prints nothing until it finishes);
+`Cargo.lock` is committed, so dependency versions are pinned.
 
 - **Full check: `make check`** — builds the harness with `--locked`, runs
   `cargo test`, then syntax-checks every Python and Bash script. `rustfmt` and

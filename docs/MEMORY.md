@@ -53,6 +53,11 @@ stale entries; do not just append. Verify against `git log` and
 - `cd dir && cmd &` backgrounds the whole compound command; later commands then
   run in the previous directory. `cd` separately.
 - `rustfmt` and `clippy` are unavailable in the distro toolchain.
+- A cold `make check` sits on `Downloading crates ...` with no output for
+  minutes. The populated cache from the Phase 0.5 build is at
+  `/home/derka/freebuff3/.cargo`; `CARGO_HOME` pointing there makes the check
+  finish in seconds. The client's `$HOME` has changed between sessions
+  (`freebuff3` → `freebuff4`), so the default cache may be empty.
 - `sudo` has no TTY in the agent shell; privileged steps must be handed to the
   user.
 - Raw evidence: some `raw/chrome-*-targets.json` files are JSONL, not JSON.
