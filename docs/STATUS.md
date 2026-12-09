@@ -6,41 +6,46 @@ Last updated: 2026-12-09
 
 - **Phase 0** — environment audit, dependency audit, first benchmark, 7 reports
   in `nexus/research/phase-0/`. Verdict: CONDITIONAL.
-- **Phase 0.5** — installed the 5 authorized dev packages (27 new, 0 upgraded,
-  0 removed); built the native Rust GTK4 + WebKitGTK 6 harness; ran 27 controlled
-  benchmark runs (Chrome / Brave / native, 1 / 3 / 5 apps, 3 reps); ran the
-  unload experiment and the close-recovery test; wrote 12 reports in
-  `nexus/research/phase-0.5/`. Gate D: **REDESIGN**.
-- Repo initialised in git; `Makefile` with a real `make check`; `AGENTS.md`,
-  `docs/MEMORY.md`, this file.
+- **Phase 0.5** — 5 authorized dev packages installed; native Rust GTK4 +
+  WebKitGTK 6 harness built; 27 controlled benchmark runs; unload experiment;
+  12 reports in `nexus/research/phase-0.5/`. Gate D: **REDESIGN**.
+- **Phase 1** — native foundation implemented in `nexus/`:
+  - Rust crate (library + thin binary), GTK4 4.22.4 + libadwaita 1.9.1.
+  - SQLite schema v1 with migrations, foreign keys, WAL, repositories.
+  - `AppConfig`/`Profile`/`AppPreferences` models with URL and name validation.
+  - Lifecycle state machine (9 states, 15 transitions) persisted as an event log.
+  - Dashboard with search, empty state, add dialog; per-app placeholder window;
+    settings dialog (startup intent, theme, log level).
+  - 32 tests (11 unit + 21 integration), zero compiler warnings.
+  - `make check` extended to build and test both crates.
+- UI verified by screenshot on a nested X display: dashboard with records, empty
+  state, add dialog, settings, application window.
 
 ## In progress
 
-Phase 1 has **not** started. Exact stopping point: Phase 0.5 is closed and
-reviewed only by measurement; the next action awaits the user's explicit
-authorization to begin Phase 1 (recommended scope is §4 of
-`nexus/research/phase-0.5/ARCHITECTURE_DECISION.md`).
+Nothing is mid-change. Exact stopping point: Phase 1 is complete and awaiting
+review; the working tree is committed on branch `feat/phase-1-foundation`. No
+Phase 2 work has started.
 
 ## Next steps
 
-1. `MemoryPressureSettings` experiment on a `WebContext`-based harness variant —
-   the only untested lever that could reopen the memory question.
-2. User-supervised, authenticated compatibility pass for the six target sites
-   (WhatsApp, Telegram, Gmail, Meet, YouTube, Discord); no compatibility claim
-   exists until then.
-3. Phase 1 slice 1: per-app engine adapter (`WebKitAdapter` / `ChromiumAdapter`)
-   with the engine choice persisted per app.
-4. Decide the product positioning in writing (lifecycle controller, not memory
-   optimizer) before any UI work.
+1. Review Phase 1 against the acceptance gate; merge the branch if accepted.
+2. Phase 2 (needs new authorization): engine adapter trait with WebKit and
+   Chromium backends, engine choice persisted per app.
+3. `MemoryPressureSettings` experiment on a `WebContext` variant — still the one
+   untested memory lever.
+4. User-supervised authenticated compatibility pass for the six target sites;
+   no compatibility claim exists yet.
 
 ## Blockers
 
-- **Authorization:** Phase 1 requires explicit user approval; none given.
-- **Calls:** no active-call detection API; automatic lifecycle management stays
-  conservative until a reliable signal exists.
-- **DRM:** no Widevine in WebKitGTK, so DRM media needs the Chromium fallback.
-- **Toolchain:** `rustfmt` / `clippy` absent; no Rust lint step is possible
-  without installing packages.
-- **Evidence base:** one machine, one session, unauthenticated pages only;
-  cold/warm start, switching latency, 10-minute idle, codecs, notifications,
-  media and clipboard remain unmeasured.
+- **`cargo fmt --check` and `cargo clippy` cannot run**: the distribution
+  toolchain ships neither `rustfmt` nor `clippy`. Installing them needs sudo,
+  which is unavailable in the agent shell.
+- **Click-driven UI flows were not exercised**: no input-injection tool
+  (`xdotool`) is installed. Dialog/settings/window rendering was verified by
+  presenting the real constructors and screenshotting them; the button→dialog→
+  create→refresh path is untested end to end.
+- **No engine integration by design**: Phase 1 forbids WebKitGTK and browser
+  launching, so no lifecycle transition is driven by a real process.
+- **Evidence base** remains one machine, unauthenticated pages.
