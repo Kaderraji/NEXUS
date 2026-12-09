@@ -1,0 +1,37 @@
+[package]
+name = "nexus"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+publish = false
+description = "Native Linux application manager for independent web applications"
+license = "MIT"
+
+[dependencies]
+# GTK version features are required: webkit/adw interfaces build on v4_18.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+# Used directly for `ExitCode` and `Propagation`; already a transitive dependency
+# of gtk4, declared explicitly because this crate names its types.
+glib = "0.22"
+
+# System SQLite 3.46.1 is installed with headers (pkg-config sqlite3 works), so
+# the bundled amalgamation is unnecessary and would add ~1 MB of C to every build.
+rusqlite = "0.43"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+chrono = { version = "0.4", features = ["clock"] }
+
+uuid = { version = "1", features = ["v4", "serde"] }
+directories = "6"
+url = "2"
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+thiserror = "2"
+
+[profile.release]
+debug = false
+strip = true
