@@ -1,11 +1,11 @@
 //! Schema, migration, constraint and repository behaviour.
 
+use nexus::core::events::LifecycleEvent;
+use nexus::core::lifecycle::AppState;
 use nexus::database;
 use nexus::database::repositories::{
     AppRepository, LifecycleRepository, PreferencesRepository, ProfileRepository,
 };
-use nexus::core::events::LifecycleEvent;
-use nexus::core::lifecycle::AppState;
 use nexus::models::app::{AppConfig, BrowserEngine};
 use nexus::models::profile::Profile;
 use rusqlite::Connection;
@@ -137,7 +137,9 @@ fn deleting_an_application_cascades_but_keeps_the_profile() {
             created_at: registry_app.created_at.clone(),
         })
         .unwrap();
-    AppRepository::new(&connection).insert(&registry_app).unwrap();
+    AppRepository::new(&connection)
+        .insert(&registry_app)
+        .unwrap();
     PreferencesRepository::new(&connection)
         .insert_defaults(registry_app.id)
         .unwrap();
@@ -153,6 +155,76 @@ fn deleting_an_application_cascades_but_keeps_the_profile() {
         .get(registry_app.profile_id)
         .unwrap()
         .is_some());
+}
+
+#[test]
+fn deleting_an_application_also_removes_its_lifecycle_history() {
+    let connection = migrated();
+    let app = AppConfig::new(
+        "Chat",
+        "https://chat.example.com",
+        BrowserEngine::Auto,
+        Uuid::new_v4(),
+    )
+    .unwrap();
+    AppRepository::new(&connection).insert(&app).unwrap();
+
+    let repository = LifecycleRepository::new(&connection);
+    repository
+        .insert(&LifecycleEvent {
+            id: None,
+            app_id: app.id,
+            previous_state: Some(AppState::Installed),
+            next_state: AppState::Launching,
+            event_time: "2026-12-09T10:00:00Z".into(),
+            details: None,
+        })
+        .unwrap();
+    assert_eq!(repository.history(app.id).unwrap().len(), 1);
+
+    assert!(AppRepository::new(&connection).delete(app.id).unwrap());
+    assert!(
+        repository.history(app.id).unwrap().is_empty(),
+        "lifecycle history must cascade with the application"
+    );
+    assert_eq!(repository.latest_state(app.id).unwrap(), None);
+}
+
+#[test]
+fn current_state_follows_insertion_order_not_wall_clock() {
+    // A backwards clock jump must not resurrect an older state: the newest row
+    // is authoritative, which is why the query orders by the autoincrement id.
+    let connection = migrated();
+    let app = AppConfig::new(
+        "Notes",
+        "https://notes.example.com",
+        BrowserEngine::Auto,
+        Uuid::new_v4(),
+    )
+    .unwrap();
+    AppRepository::new(&connection).insert(&app).unwrap();
+
+    let repository = LifecycleRepository::new(&connection);
+    for (state, event_time) in [
+        (AppState::Launching, "2026-12-09T10:00:00Z"),
+        (AppState::Active, "2026-12-09T09:00:00Z"),
+    ] {
+        repository
+            .insert(&LifecycleEvent {
+                id: None,
+                app_id: app.id,
+                previous_state: None,
+                next_state: state,
+                event_time: event_time.into(),
+                details: None,
+            })
+            .unwrap();
+    }
+
+    assert_eq!(
+        repository.latest_state(app.id).unwrap(),
+        Some(AppState::Active)
+    );
 }
 
 #[test]
@@ -186,5 +258,8 @@ fn lifecycle_events_persist_in_order() {
     assert_eq!(history[0].next_state, AppState::Launching);
     assert_eq!(history[1].next_state, AppState::Active);
     assert!(history[0].id.unwrap() < history[1].id.unwrap());
-    assert_eq!(repository.latest_state(app.id).unwrap(), Some(AppState::Active));
+    assert_eq!(
+        repository.latest_state(app.id).unwrap(),
+        Some(AppState::Active)
+    );
 }
