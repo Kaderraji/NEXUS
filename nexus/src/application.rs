@@ -26,8 +26,14 @@ pub struct AppContext {
     pub registry: RefCell<AppRegistry>,
     pub settings: RefCell<Settings>,
     pub windows: Rc<WindowManager>,
-    /// Set by the dashboard so other windows can ask it to re-read the database.
-    pub refresh_dashboard: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Weak handle to the dashboard window.
+    ///
+    /// The context must not keep the dashboard alive: the dashboard already
+    /// owns this context, and a strong callback here would close a reference
+    /// cycle (`context -> callback -> dashboard -> context`). The dashboard
+    /// registers a `refresh` window action instead, so the only edge from the
+    /// context to the UI is weak.
+    pub dashboard: RefCell<Option<glib::WeakRef<adw::ApplicationWindow>>>,
 }
 
 impl AppContext {
@@ -44,8 +50,27 @@ impl AppContext {
             registry: RefCell::new(registry),
             settings: RefCell::new(settings),
             windows: WindowManager::new(),
-            refresh_dashboard: RefCell::new(None),
+            dashboard: RefCell::new(None),
         }))
+    }
+
+    /// Asks the dashboard to re-read the database, if it still exists.
+    ///
+    /// `activate_action` is a no-op once the window is gone, so callers do not
+    /// have to track the dashboard's lifetime.
+    pub fn refresh_dashboard(&self) {
+        let window = self
+            .dashboard
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade);
+        if let Some(window) = window {
+            // The action lives on the window's own action group, so it is
+            // activated without the `win.` prefix that child widgets use.
+            gtk::prelude::ActionGroupExt::activate_action(&window, "refresh", None);
+        } else {
+            tracing::debug!("no dashboard to refresh");
+        }
     }
 
     /// Persists settings and applies the theme immediately.

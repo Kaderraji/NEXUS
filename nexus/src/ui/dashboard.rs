@@ -60,9 +60,7 @@ impl Dashboard {
                     .borrow()
                     .state(config.id)
                     .unwrap_or(AppState::Error);
-                context
-                    .windows
-                    .present(&config, state, Rc::clone(&context));
+                context.windows.present(&config, state, Rc::clone(&context));
             };
 
             self.list.append(&app_list::row(&app, state, on_open));
@@ -179,9 +177,14 @@ pub fn build(app: &adw::Application, context: Rc<AppContext>) -> adw::Applicatio
     }
 
     {
-        let reload_dashboard = Rc::clone(&dashboard);
-        *dashboard.context.refresh_dashboard.borrow_mut() =
-            Some(Rc::new(move || reload_dashboard.reload()));
+        // Other windows ask for a refresh through this action. Registering it
+        // on the window keeps the callback with the widget it belongs to, so
+        // the context only needs a weak handle to the dashboard.
+        let refresh = gtk::gio::SimpleAction::new("refresh", None);
+        let refresh_dashboard = Rc::clone(&dashboard);
+        refresh.connect_activate(move |_, _| refresh_dashboard.reload());
+        dashboard.window.add_action(&refresh);
+        *dashboard.context.dashboard.borrow_mut() = Some(dashboard.window.downgrade());
     }
 
     dashboard.reload();
