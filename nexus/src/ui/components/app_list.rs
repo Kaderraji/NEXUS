@@ -33,7 +33,9 @@ pub fn row(app: &AppConfig, state: AppState, on_open: impl Fn() + 'static) -> gt
 
     let engine = gtk::Label::new(Some(app.engine.label()));
     engine.add_css_class("dim-label");
-    engine.set_tooltip_text(Some("Stored engine preference; no engine is launched in Phase 1"));
+    engine.set_tooltip_text(Some(
+        "Stored engine preference; no engine is launched in Phase 1",
+    ));
 
     let lifecycle = gtk::Label::new(Some(state.label()));
     lifecycle.add_css_class("dim-label");

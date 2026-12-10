@@ -2,14 +2,18 @@
 
 mod common;
 
-use nexus::models::app::{BrowserEngine, ValidationError};
 use nexus::error::NexusError;
+use nexus::models::app::{BrowserEngine, ValidationError};
 
 #[test]
 fn create_app_writes_application_profile_and_preferences() {
     let (mut registry, root) = common::registry("create");
     let app = registry
-        .create_app("WhatsApp", "https://web.whatsapp.com", BrowserEngine::WebKit)
+        .create_app(
+            "WhatsApp",
+            "https://web.whatsapp.com",
+            BrowserEngine::WebKit,
+        )
         .unwrap();
 
     assert_eq!(app.name, "WhatsApp");
@@ -119,7 +123,11 @@ fn update_of_unknown_application_reports_not_found() {
 fn delete_reports_whether_a_row_was_removed() {
     let (mut registry, root) = common::registry("delete");
     let app = registry
-        .create_app("Discord", "https://discord.com/app", BrowserEngine::Chromium)
+        .create_app(
+            "Discord",
+            "https://discord.com/app",
+            BrowserEngine::Chromium,
+        )
         .unwrap();
 
     assert!(registry.delete_app(app.id).unwrap());

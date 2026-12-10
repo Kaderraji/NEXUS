@@ -3,11 +3,11 @@
 //! Phase 1 has no browser engine, so these states describe *intent and record*,
 //! not a running process. In particular:
 //!
-//! * `Idle`      — the application is still running, merely not focused.
+//! * `Idle` — the application is still running, merely not focused.
 //! * `Unloading` — a transition is in progress; nothing has been freed yet.
-//! * `Unloaded`  — the page is gone. Memory was reclaimed by destroying it; any
-//!                 in-page state was lost and only a reload can restore it.
-//! * `Recovering`— a crashed application is being brought back.
+//! * `Unloaded` — the page is gone. Memory was reclaimed by destroying it; any
+//!   in-page state was lost and only a reload can restore it.
+//! * `Recovering` — a crashed application is being brought back.
 //!
 //! `Unloaded` is never called "suspended": no suspension API exists, and
 //! restoration cannot preserve transient website state.
@@ -82,7 +82,9 @@ impl AppState {
             "crashed" => Ok(AppState::Crashed),
             "recovering" => Ok(AppState::Recovering),
             "error" => Ok(AppState::Error),
-            other => Err(NexusError::Data(format!("unknown lifecycle state: {other}"))),
+            other => Err(NexusError::Data(format!(
+                "unknown lifecycle state: {other}"
+            ))),
         }
     }
 
@@ -140,8 +142,12 @@ mod tests {
 
     #[test]
     fn unloaded_cannot_be_called_active() {
-        assert!(AppState::Unloaded.check_transition(AppState::Active).is_err());
-        assert!(AppState::Unloaded.check_transition(AppState::Launching).is_ok());
+        assert!(AppState::Unloaded
+            .check_transition(AppState::Active)
+            .is_err());
+        assert!(AppState::Unloaded
+            .check_transition(AppState::Launching)
+            .is_ok());
     }
 
     #[test]

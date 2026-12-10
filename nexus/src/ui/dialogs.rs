@@ -47,11 +47,8 @@ pub fn add_application(
 
     let engine_label = gtk::Label::new(Some("Engine preference"));
     engine_label.set_xalign(0.0);
-    let engines = gtk::DropDown::from_strings(&[
-        "Automatic (not decided)",
-        "WebKitGTK",
-        "Chromium family",
-    ]);
+    let engines =
+        gtk::DropDown::from_strings(&["Automatic (not decided)", "WebKitGTK", "Chromium family"]);
     engines.set_selected(0);
 
     let hint = gtk::Label::new(Some(

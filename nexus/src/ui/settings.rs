@@ -25,9 +25,7 @@ pub fn present(parent: &adw::ApplicationWindow, context: Rc<AppContext>) {
     restore.set_subtitle(
         "Recorded only. Phase 1 does not reopen applications or run a lifecycle scheduler.",
     );
-    restore.set_active(
-        context.settings.borrow().startup == StartupBehavior::ReopenKeepAlive,
-    );
+    restore.set_active(context.settings.borrow().startup == StartupBehavior::ReopenKeepAlive);
     {
         let context = Rc::clone(&context);
         restore.connect_active_notify(move |row| {

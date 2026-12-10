@@ -59,7 +59,9 @@ fn idle_and_unloaded_are_different_states() {
     assert!(AppState::Idle.check_transition(AppState::Active).is_ok());
     assert!(AppState::Idle.check_transition(AppState::Unloading).is_ok());
     // Unloaded means the page is gone: it can only be launched again.
-    assert!(AppState::Unloaded.check_transition(AppState::Active).is_err());
+    assert!(AppState::Unloaded
+        .check_transition(AppState::Active)
+        .is_err());
     assert!(AppState::Unloaded
         .check_transition(AppState::Launching)
         .is_ok());
@@ -69,7 +71,11 @@ fn idle_and_unloaded_are_different_states() {
 fn transitions_persist_and_drive_current_state() {
     let (mut registry, root) = common::registry("lifecycle");
     let app = registry
-        .create_app("Meet", "https://meet.google.com", nexus::models::app::BrowserEngine::Chromium)
+        .create_app(
+            "Meet",
+            "https://meet.google.com",
+            nexus::models::app::BrowserEngine::Chromium,
+        )
         .unwrap();
 
     assert_eq!(registry.state(app.id).unwrap(), AppState::Installed);
@@ -80,7 +86,10 @@ fn transitions_persist_and_drive_current_state() {
         AppState::Unloading,
         AppState::Unloaded,
     ] {
-        assert_eq!(registry.transition(app.id, next, Some("test")).unwrap(), next);
+        assert_eq!(
+            registry.transition(app.id, next, Some("test")).unwrap(),
+            next
+        );
         assert_eq!(registry.state(app.id).unwrap(), next);
     }
 
@@ -96,7 +105,11 @@ fn transitions_persist_and_drive_current_state() {
 fn rejected_transitions_write_nothing() {
     let (mut registry, root) = common::registry("rejected");
     let app = registry
-        .create_app("Video", "https://www.youtube.com", nexus::models::app::BrowserEngine::WebKit)
+        .create_app(
+            "Video",
+            "https://www.youtube.com",
+            nexus::models::app::BrowserEngine::WebKit,
+        )
         .unwrap();
 
     let before = registry.history(app.id).unwrap().len();

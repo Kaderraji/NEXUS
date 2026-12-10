@@ -8,10 +8,7 @@ use nexus::database;
 
 /// Creates a unique temporary directory for profile paths.
 pub fn temp_root(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "nexus-test-{label}-{}",
-        uuid::Uuid::new_v4()
-    ));
+    let dir = std::env::temp_dir().join(format!("nexus-test-{label}-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create temp root");
     dir
 }

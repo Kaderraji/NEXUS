@@ -152,8 +152,20 @@ mod tests {
 
     #[test]
     fn accepts_http_and_https() {
-        assert!(AppConfig::new("Mail", "https://mail.google.com/", BrowserEngine::Auto, Uuid::new_v4()).is_ok());
-        assert!(AppConfig::new("Local", "http://localhost:8080", BrowserEngine::Auto, Uuid::new_v4()).is_ok());
+        assert!(AppConfig::new(
+            "Mail",
+            "https://mail.google.com/",
+            BrowserEngine::Auto,
+            Uuid::new_v4()
+        )
+        .is_ok());
+        assert!(AppConfig::new(
+            "Local",
+            "http://localhost:8080",
+            BrowserEngine::Auto,
+            Uuid::new_v4()
+        )
+        .is_ok());
     }
 
     #[test]
@@ -176,7 +188,13 @@ mod tests {
             AppConfig::new("   ", "https://example.com", BrowserEngine::Auto, profile),
             Err(ValidationError::EmptyName)
         );
-        let app = AppConfig::new("  Chat  ", "https://example.com", BrowserEngine::Auto, profile).unwrap();
+        let app = AppConfig::new(
+            "  Chat  ",
+            "https://example.com",
+            BrowserEngine::Auto,
+            profile,
+        )
+        .unwrap();
         assert_eq!(app.name, "Chat");
     }
 

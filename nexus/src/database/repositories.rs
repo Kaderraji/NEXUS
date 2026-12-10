@@ -95,9 +95,10 @@ impl<'a> AppRepository<'a> {
 
     /// Returns `true` when a row was removed.
     pub fn delete(&self, id: Uuid) -> Result<bool> {
-        let changed = self
-            .connection
-            .execute("DELETE FROM applications WHERE id = ?1", params![id.to_string()])?;
+        let changed = self.connection.execute(
+            "DELETE FROM applications WHERE id = ?1",
+            params![id.to_string()],
+        )?;
         Ok(changed > 0)
     }
 

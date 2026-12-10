@@ -150,8 +150,9 @@ impl Settings {
     /// user does not silently lose their configuration.
     pub fn load(path: &Path) -> Result<Self> {
         match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
-                .map_err(|error| NexusError::Config(format!("invalid {}: {error}", path.display()))),
+            Ok(text) => toml::from_str(&text).map_err(|error| {
+                NexusError::Config(format!("invalid {}: {error}", path.display()))
+            }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(NexusError::Config(format!(
                 "cannot read {}: {error}",
@@ -186,9 +187,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.toml");
 
-        let mut settings = Settings::default();
-        settings.theme = ThemePreference::Dark;
-        settings.log_level = "debug".into();
+        let settings = Settings {
+            theme: ThemePreference::Dark,
+            log_level: "debug".into(),
+            ..Settings::default()
+        };
         settings.save(&path).unwrap();
 
         let loaded = Settings::load(&path).unwrap();
@@ -200,7 +203,8 @@ mod tests {
 
     #[test]
     fn missing_file_yields_defaults() {
-        let path = std::env::temp_dir().join(format!("nexus-missing-{}.toml", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("nexus-missing-{}.toml", uuid::Uuid::new_v4()));
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
     }
 

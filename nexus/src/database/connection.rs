@@ -34,7 +34,8 @@ fn configure(connection: &Connection, persistent: bool) -> Result<()> {
     connection.busy_timeout(BUSY_TIMEOUT)?;
 
     if persistent {
-        let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        let mode: String =
+            connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             tracing::warn!(mode, "database is not running in WAL mode");
         }
