@@ -1,6 +1,6 @@
 # NEXUS — Status
 
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 
 ## Done
 
@@ -16,20 +16,38 @@ Last updated: 2026-12-09
   - Lifecycle state machine (9 states, 15 transitions) persisted as an event log.
   - Dashboard with search, empty state, add dialog; per-app placeholder window;
     settings dialog (startup intent, theme, log level).
-  - 32 tests (11 unit + 21 integration), zero compiler warnings.
   - `make check` extended to build and test both crates.
-- UI verified by screenshot on a nested X display: dashboard with records, empty
-  state, add dialog, settings, application window.
+- **Phase 1.1** — validation and cleanup, report in
+  `nexus/research/phase-1.1/PHASE1_1_REPORT.md`:
+  - `rustfmt` 1.8.0 and `clippy` 0.1.93 available again (Ubuntu packages
+    extracted into the agent cargo home; no root, no system install).
+    `cargo fmt --check` and `cargo clippy … -D warnings` both pass, no
+    suppressions.
+  - **34 tests pass** (11 unit, 10 database, 6 lifecycle, 7 registry); two new
+    tests cover lifecycle cascade-on-delete and state derivation by insertion
+    order.
+  - Interactive UI driven end to end through AT-SPI + XTEST on a nested display:
+    create (two engines), three validation failures, application window and
+    metadata, delete cancel/confirm with cascade checks, search, settings and
+    restart persistence.
+  - **Crash fixed**: confirm-delete aborted the process with "RefCell already
+    mutably borrowed" because the registry `RefMut` outlived the match arm that
+    refreshed the dashboard.
+  - **Reference cycle removed**: `AppContext` keeps only a
+    `glib::WeakRef` to the dashboard and asks it to reload through a window
+    action.
+  - `adw::MessageDialog` replaced with `adw::AlertDialog`; the deprecated-API
+    `#[allow]` is gone.
 
 ## In progress
 
-Nothing is mid-change. Exact stopping point: Phase 1 is complete and awaiting
+Nothing is mid-change. Exact stopping point: Phase 1.1 is complete and awaiting
 review; the working tree is committed on branch `feat/phase-1-foundation`. No
 Phase 2 work has started.
 
 ## Next steps
 
-1. Review Phase 1 against the acceptance gate; merge the branch if accepted.
+1. Review Phase 1.1 against the acceptance gate; merge the branch if accepted.
 2. Phase 2 (needs new authorization): engine adapter trait with WebKit and
    Chromium backends, engine choice persisted per app.
 3. `MemoryPressureSettings` experiment on a `WebContext` variant — still the one
@@ -39,13 +57,12 @@ Phase 2 work has started.
 
 ## Blockers
 
-- **`cargo fmt --check` and `cargo clippy` cannot run**: the distribution
-  toolchain ships neither `rustfmt` nor `clippy`. Installing them needs sudo,
-  which is unavailable in the agent shell.
-- **Click-driven UI flows were not exercised**: no input-injection tool
-  (`xdotool`) is installed. Dialog/settings/window rendering was verified by
-  presenting the real constructors and screenshotting them; the button→dialog→
-  create→refresh path is untested end to end.
+None. Two limitations of the validation setup, not of the product:
+
+- The UI harness runs without a window manager, so AT-SPI widget positions are
+  unusable; the settings rows are clicked by pixel while their state is still
+  asserted semantically. The harness itself lives in `/tmp/nexus-ui/` and is not
+  shipped.
 - **No engine integration by design**: Phase 1 forbids WebKitGTK and browser
   launching, so no lifecycle transition is driven by a real process.
 - **Evidence base** remains one machine, unauthenticated pages.
