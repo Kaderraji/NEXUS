@@ -55,15 +55,24 @@ impl Dashboard {
             let context = Rc::clone(&self.context);
             let config = app.clone();
             let on_open = move || {
-                let state = context
-                    .registry
-                    .borrow()
-                    .state(config.id)
-                    .unwrap_or(AppState::Error);
-                context.windows.present(&config, state, Rc::clone(&context));
+                crate::ui::launch::open(&config, Rc::clone(&context));
             };
 
-            self.list.append(&app_list::row(&app, state, on_open));
+            let delete_context = Rc::clone(&self.context);
+            let delete_app = app.clone();
+            let delete_parent = self.window.clone();
+            let on_delete = move || {
+                dialogs::confirm_delete(
+                    &delete_parent,
+                    &delete_app.name,
+                    Rc::clone(&delete_context),
+                    delete_app.id,
+                    || {},
+                );
+            };
+
+            self.list
+                .append(&app_list::row(&app, state, on_open, on_delete));
             shown += 1;
         }
 

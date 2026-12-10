@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
+use crate::chromium::ChromiumHost;
 use crate::config::settings::{Paths, Settings, ThemePreference};
 use crate::core::window_manager::WindowManager;
 use crate::core::AppRegistry;
@@ -26,6 +27,9 @@ pub struct AppContext {
     pub registry: RefCell<AppRegistry>,
     pub settings: RefCell<Settings>,
     pub windows: Rc<WindowManager>,
+    /// External Chrome/Brave runtimes. Holds only a weak handle back to this
+    /// context, so it never keeps the application alive.
+    pub chromium: Rc<ChromiumHost>,
     /// Weak handle to the dashboard window.
     ///
     /// The context must not keep the dashboard alive: the dashboard already
@@ -48,14 +52,39 @@ impl AppContext {
         tracing::info!(schema_version, "database ready");
 
         let registry = AppRegistry::new(connection, paths.profiles_dir());
-        Ok(Rc::new(Self {
+        let context = Rc::new(Self {
             paths,
             application: RefCell::new(None),
             registry: RefCell::new(registry),
             settings: RefCell::new(settings),
             windows: WindowManager::new(),
+            chromium: ChromiumHost::new(),
             dashboard: RefCell::new(None),
-        }))
+        });
+        context.chromium.attach(&context);
+        Ok(context)
+    }
+
+    /// Tells the user that something failed, without retrying it.
+    ///
+    /// The message is always logged. It is also shown as a dialog when a
+    /// dashboard window exists; headless runs (tests, a shutdown in progress)
+    /// have none and must not create one.
+    pub fn report_problem(&self, title: &str, message: &str) {
+        tracing::warn!(title, message, "problem reported to the user");
+        let window = self
+            .dashboard
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade);
+        let Some(window) = window else {
+            return;
+        };
+        let dialog = adw::AlertDialog::new(Some(title), Some(message));
+        dialog.add_response("close", "Close");
+        dialog.set_default_response(Some("close"));
+        dialog.set_close_response("close");
+        dialog.present(Some(&window));
     }
 
     /// Asks the dashboard to re-read the database, if it still exists.

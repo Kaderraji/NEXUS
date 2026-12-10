@@ -1,0 +1,41 @@
+{
+  "apps": 1,
+  "browser": "chrome",
+  "label": "warm",
+  "launch_ms": [
+    {
+      "app": 0,
+      "main_pid": 2609615,
+      "ms": 361
+    }
+  ],
+  "per_app_kib": {
+    "0": [
+      433608,
+      431111,
+      392759,
+      392951,
+      391615
+    ]
+  },
+  "per_app_median_kib": {
+    "0": 392951
+  },
+  "process_count": {
+    "0": {
+      "main": 1,
+      "tree": 11
+    }
+  },
+  "samples": 5,
+  "settle_s": 20,
+  "total_kib": [
+    433608,
+    431111,
+    392759,
+    392951,
+    391615
+  ],
+  "total_median_kib": 392951,
+  "window_s": 10
+}

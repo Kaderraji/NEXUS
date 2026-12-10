@@ -44,6 +44,13 @@ thiserror = "2"
 name = "webkit_graphical"
 harness = false
 
+[[test]]
+# The Chromium suite drives real external browser windows and the GLib main
+# context, one test at a time, and needs a single X11 display: the default
+# harness would run the tests in parallel worker threads.
+name = "chromium_graphical"
+harness = false
+
 [dev-dependencies]
 # GHK integration tests drive real windows and real WebViews, so they name the
 # same bindings the crate uses. Versions must match the normal dependencies.

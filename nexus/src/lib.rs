@@ -1,13 +1,16 @@
 //! NEXUS — native application manager for independent web applications.
 //!
-//! Phase 1 scope: native GTK4/libadwaita shell, SQLite-backed application
-//! metadata, and a validated lifecycle state machine. No browser engine is
-//! launched or embedded.
+//! Native GTK4/libadwaita shell, SQLite-backed application metadata, a
+//! validated lifecycle state machine, and two runtime engines: WebKitGTK 6
+//! (embedded, one persistent profile and web view per application) and the
+//! Chromium family (Phase 2B.3: an external Chrome or Brave window launched with
+//! a dedicated profile and attributed back to its application).
 //!
 //! The crate is split into a library and a thin binary so the integration
 //! tests under `tests/` can exercise the database and core layers directly.
 
 pub mod application;
+pub mod chromium;
 pub mod config;
 pub mod core;
 pub mod database;

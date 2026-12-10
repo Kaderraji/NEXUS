@@ -1,0 +1,41 @@
+{
+  "apps": 1,
+  "browser": "brave",
+  "label": "brave-1",
+  "launch_ms": [
+    {
+      "app": 0,
+      "main_pid": 2612338,
+      "ms": 488
+    }
+  ],
+  "per_app_kib": {
+    "0": [
+      295187,
+      295822,
+      295808,
+      296728,
+      295313
+    ]
+  },
+  "per_app_median_kib": {
+    "0": 295808
+  },
+  "process_count": {
+    "0": {
+      "main": 1,
+      "tree": 10
+    }
+  },
+  "samples": 5,
+  "settle_s": 20,
+  "total_kib": [
+    295187,
+    295822,
+    295808,
+    296728,
+    295313
+  ],
+  "total_median_kib": 295808,
+  "window_s": 10
+}
