@@ -27,6 +27,11 @@ pub enum NexusError {
 
     #[error("data integrity error: {0}")]
     Data(String),
+
+    /// A profile directory problem: refused creation, foreign data, a recorded
+    /// path that does not match its identity, or unreadable metadata.
+    #[error("profile error: {0}")]
+    Profile(String),
 }
 
 pub type Result<T> = std::result::Result<T, NexusError>;

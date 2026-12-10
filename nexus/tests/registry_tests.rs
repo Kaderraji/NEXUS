@@ -26,8 +26,12 @@ fn create_app_writes_application_profile_and_preferences() {
     let loaded = registry.get_app(app.id).unwrap().unwrap();
     assert_eq!(loaded, app);
 
-    // The profile is recorded but its directory is never created in Phase 1.
-    assert!(!root.join(app.profile_id.to_string()).exists());
+    // Schema v2: the profile directory and its owner file are created with the
+    // application, under a path derived from the profile UUID.
+    let layout = nexus::profiles::ProfileLayout::new(&root, app.profile_id).unwrap();
+    assert!(layout.root().is_dir());
+    assert!(layout.owner_file().is_file());
+    assert_eq!(layout.root(), root.join(app.profile_id.to_string()));
 
     let _ = std::fs::remove_dir_all(root);
 }

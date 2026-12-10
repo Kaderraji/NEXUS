@@ -14,6 +14,7 @@ pub mod database;
 pub mod error;
 pub mod logging;
 pub mod models;
+pub mod profiles;
 pub mod ui;
 
 pub use application::run;

@@ -99,7 +99,10 @@ impl AppState {
             AppState::Unloaded => &[AppState::Launching],
             AppState::Crashed => &[AppState::Recovering],
             AppState::Recovering => &[AppState::Active, AppState::Error],
-            AppState::Error => &[],
+            // A failed attempt may be retried by the user. This is the only exit
+            // from `Error`, and nothing retries automatically: NEXUS never loops
+            // a failing launch.
+            AppState::Error => &[AppState::Launching],
         }
     }
 
@@ -135,9 +138,16 @@ mod tests {
     }
 
     #[test]
-    fn terminal_error_state_has_no_exit() {
-        assert!(AppState::Error.allowed_next().is_empty());
+    fn error_can_only_be_retried_into_launching() {
+        assert_eq!(AppState::Error.allowed_next(), &[AppState::Launching]);
+        assert!(AppState::Error
+            .check_transition(AppState::Launching)
+            .is_ok());
+        // Retrying must not skip straight back into a running state.
         assert!(AppState::Error.check_transition(AppState::Active).is_err());
+        assert!(AppState::Error
+            .check_transition(AppState::Installed)
+            .is_err());
     }
 
     #[test]

@@ -23,6 +23,8 @@ fn every_valid_transition_is_accepted() {
         (AppState::Crashed, AppState::Recovering),
         (AppState::Recovering, AppState::Active),
         (AppState::Recovering, AppState::Error),
+        // User-requested retry after a failed attempt.
+        (AppState::Error, AppState::Launching),
     ];
 
     for (from, to) in expected {
@@ -37,6 +39,7 @@ fn invalid_transitions_are_rejected_with_both_states_named() {
         (AppState::Active, AppState::Installed),
         (AppState::Unloaded, AppState::Active),
         (AppState::Crashed, AppState::Active),
+        // Retrying must not skip the Launching step.
         (AppState::Error, AppState::Active),
         (AppState::Recovering, AppState::Idle),
     ];
@@ -131,4 +134,64 @@ fn unchanged_state_is_not_a_valid_transition() {
             "{state:?} must not transition to itself"
         );
     }
+}
+
+#[test]
+fn retry_after_error_is_recorded_as_a_new_attempt() {
+    use nexus::models::app::BrowserEngine;
+
+    let (mut registry, root) = common::registry("retry");
+    let app = registry
+        .create_app("Video", "https://www.youtube.com", BrowserEngine::WebKit)
+        .unwrap();
+
+    registry
+        .transition(app.id, AppState::Launching, Some("first attempt"))
+        .unwrap();
+    registry
+        .transition(app.id, AppState::Error, Some("engine failed to start"))
+        .unwrap();
+    assert_eq!(registry.state(app.id).unwrap(), AppState::Error);
+
+    // The retry is an ordinary transition: validated, persisted, in order.
+    registry
+        .transition(app.id, AppState::Launching, Some("user retry"))
+        .unwrap();
+    registry.transition(app.id, AppState::Active, None).unwrap();
+
+    assert_eq!(registry.state(app.id).unwrap(), AppState::Active);
+
+    let history = registry.history(app.id).unwrap();
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[2].previous_state, Some(AppState::Error));
+    assert_eq!(history[2].next_state, AppState::Launching);
+    assert_eq!(history[2].details.as_deref(), Some("user retry"));
+    assert!(history[0].id.unwrap() < history[3].id.unwrap());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn error_cannot_be_recovered_without_launching_first() {
+    use nexus::models::app::BrowserEngine;
+
+    let (mut registry, root) = common::registry("retry-invalid");
+    let app = registry
+        .create_app("Video", "https://www.youtube.com", BrowserEngine::Chromium)
+        .unwrap();
+
+    registry
+        .transition(app.id, AppState::Launching, None)
+        .unwrap();
+    registry.transition(app.id, AppState::Error, None).unwrap();
+    let before = registry.history(app.id).unwrap().len();
+
+    let error = registry
+        .transition(app.id, AppState::Active, None)
+        .unwrap_err();
+    assert!(matches!(error, NexusError::InvalidTransition { .. }));
+    assert_eq!(registry.history(app.id).unwrap().len(), before);
+    assert_eq!(registry.state(app.id).unwrap(), AppState::Error);
+
+    let _ = std::fs::remove_dir_all(root);
 }
