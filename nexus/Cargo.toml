@@ -14,6 +14,10 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
 # Used directly for `ExitCode` and `Propagation`; already a transitive dependency
 # of gtk4, declared explicitly because this crate names its types.
 glib = "0.22"
+# WebKitGTK 6 is the runtime for Phase 2B.2. The `v2_42` feature is what
+# `NetworkSession::builder().data_directory()/cache_directory()` and the
+# `WebKitNetworkSession` API need; 2.52.6 is installed.
+webkit6 = { version = "0.6", features = ["v2_42"] }
 
 # System SQLite 3.46.1 is installed with headers (pkg-config sqlite3 works), so
 # the bundled amalgamation is unnecessary and would add ~1 MB of C to every build.
@@ -31,6 +35,22 @@ url = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 thiserror = "2"
+
+[[test]]
+# The graphical suite initialises GTK/WebKit once on the process main thread and
+# runs its tests sequentially there. The default libtest harness runs each test
+# on its own worker thread, where GTK rejects widget creation ("libadwaita may
+# only be used from the main thread").
+name = "webkit_graphical"
+harness = false
+
+[dev-dependencies]
+# GHK integration tests drive real windows and real WebViews, so they name the
+# same bindings the crate uses. Versions must match the normal dependencies.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+glib = "0.22"
+webkit6 = { version = "0.6", features = ["v2_42"] }
 
 [profile.release]
 debug = false

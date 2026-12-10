@@ -1,10 +1,9 @@
-//! Native dialog for creating an application record.
-//!
-//! This dialog only writes metadata. It never launches a browser or loads a URL.
+//! Native dialogs: creating an application record, and deleting one.
 
 use std::rc::Rc;
 
 use adw::prelude::*;
+use uuid::Uuid;
 
 use crate::application::AppContext;
 use crate::models::app::BrowserEngine;
@@ -52,7 +51,8 @@ pub fn add_application(
     engines.set_selected(0);
 
     let hint = gtk::Label::new(Some(
-        "Stored as metadata only. No engine is launched in Phase 1.",
+        "WebKitGTK runs inside NEXUS. The Chromium family opens Google Chrome or Brave \
+         in its own window, with a profile of its own.",
     ));
     hint.set_xalign(0.0);
     hint.set_wrap(true);
@@ -117,6 +117,49 @@ pub fn add_application(
             }
         });
     }
+
+    dialog.present(Some(parent));
+}
+
+/// Confirms deleting an application.
+///
+/// Deletion removes the application row, its preferences and its lifecycle
+/// history. It never deletes the profile directory and never stops a running
+/// browser: an external Chromium window stays open, and its data stays on disk.
+pub fn confirm_delete(
+    parent: &adw::ApplicationWindow,
+    name: &str,
+    context: Rc<AppContext>,
+    app_id: Uuid,
+    on_deleted: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::new(
+        Some("Delete application?"),
+        Some(&format!(
+            "“{name}” will be removed from NEXUS. Its preference row and lifecycle \
+             history are deleted; its profile directory and website data are kept."
+        )),
+    );
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("delete", "Delete");
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+
+    dialog.connect_response(None, move |_: &adw::AlertDialog, response: &str| {
+        if response != "delete" {
+            return;
+        }
+        match context.registry.borrow_mut().delete_app(app_id) {
+            Ok(true) => {
+                tracing::info!(%app_id, "application deleted");
+                context.refresh_dashboard();
+                on_deleted();
+            }
+            Ok(false) => tracing::warn!(%app_id, "delete affected no rows"),
+            Err(error) => tracing::error!(%error, %app_id, "application delete failed"),
+        }
+    });
 
     dialog.present(Some(parent));
 }

@@ -37,7 +37,11 @@ pub struct AppContext {
 }
 
 impl AppContext {
-    fn build(paths: Paths) -> Result<Rc<Self>> {
+    /// Opens the database and builds the shared context.
+    ///
+    /// Public so the graphical integration tests can drive the real window and
+    /// lifecycle code against a temporary data directory instead of the user's.
+    pub fn build(paths: Paths) -> Result<Rc<Self>> {
         let settings = Settings::load(&paths.settings_file())?;
         let mut connection = database::open(&paths.database_file())?;
         let schema_version = database::run_migrations(&mut connection)?;

@@ -133,7 +133,15 @@ fn validate_name_and_url(name: &str, url: &str) -> Result<(String, String), Vali
     if name.chars().count() > MAX_NAME_LEN {
         return Err(ValidationError::NameTooLong);
     }
+    Ok((name.to_string(), validate_web_url(url)?.to_string()))
+}
 
+/// Parses an address the runtime is willing to load.
+///
+/// Only absolute `http`/`https` URLs with a host are accepted. This is the same
+/// rule the registry applies to stored applications, reused at every navigation
+/// boundary so a page cannot steer the window to `file:` or a custom scheme.
+pub fn validate_web_url(url: &str) -> Result<Url, ValidationError> {
     let parsed = Url::parse(url.trim()).map_err(|_| ValidationError::InvalidUrl)?;
     match parsed.scheme() {
         "http" | "https" => {}
@@ -142,8 +150,7 @@ fn validate_name_and_url(name: &str, url: &str) -> Result<(String, String), Vali
     if parsed.host_str().is_none() {
         return Err(ValidationError::InvalidUrl);
     }
-
-    Ok((name.to_string(), parsed.to_string()))
+    Ok(parsed)
 }
 
 #[cfg(test)]
