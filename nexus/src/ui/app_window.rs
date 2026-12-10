@@ -24,9 +24,10 @@ pub fn build(
 
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(
-        &adw::WindowTitle::new(&config.name, config.engine.label()),
-    ));
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        &config.name,
+        config.engine.label(),
+    )));
 
     let delete = gtk::Button::from_icon_name("user-trash-symbolic");
     delete.add_css_class("flat");
@@ -87,18 +88,13 @@ pub fn build(
     window
 }
 
-// libadwaita 1.6 deprecates `MessageDialog` in favour of `AlertDialog`, whose
-// confirmation path is callback-based (`choose`). Phase 1 stays synchronous, so
-// the deprecated-but-functional dialog is used deliberately.
-#[allow(deprecated)]
 fn confirm_delete(
     parent: &adw::ApplicationWindow,
     context: &Rc<AppContext>,
     app_id: uuid::Uuid,
     name: &str,
 ) {
-    let dialog = adw::MessageDialog::new(
-        Some(parent),
+    let dialog = adw::AlertDialog::new(
         Some("Delete application?"),
         Some(&format!(
             "“{name}” will be removed from NEXUS. Its preference row and \
@@ -112,25 +108,25 @@ fn confirm_delete(
     dialog.set_close_response("cancel");
 
     let context = Rc::clone(context);
-    let parent = parent.clone();
-    dialog.connect_response(None, move |dialog: &adw::MessageDialog, response: &str| {
-        if response == "delete" {
-            match context.registry.borrow_mut().delete_app(app_id) {
-                Ok(true) => {
-                    tracing::info!(%app_id, "application deleted from window");
-                    if let Some(refresh) = context.refresh_dashboard.borrow().clone() {
-                        refresh();
-                    }
-                    parent.close();
-                }
-                Ok(false) => tracing::warn!(%app_id, "delete affected no rows"),
-                Err(error) => {
-                    tracing::error!(%error, %app_id, "application delete failed");
-                }
-            }
+    let window = parent.clone();
+    dialog.connect_response(None, move |_: &adw::AlertDialog, response: &str| {
+        if response != "delete" {
+            return;
         }
-        dialog.close();
+
+        // The borrow must end before the dashboard reloads, which needs an
+        // immutable borrow of the same registry.
+        let deleted = context.registry.borrow_mut().delete_app(app_id);
+        match deleted {
+            Ok(true) => {
+                tracing::info!(%app_id, "application deleted from window");
+                context.refresh_dashboard();
+                window.close();
+            }
+            Ok(false) => tracing::warn!(%app_id, "delete affected no rows"),
+            Err(error) => tracing::error!(%error, %app_id, "application delete failed"),
+        }
     });
 
-    dialog.present();
+    dialog.present(Some(parent));
 }
