@@ -1,6 +1,10 @@
 # Rust build output (never commit)
 nexus/target/
 nexus/research/phase-0.5/target/
+target/
+
+# Internal audit material (local only, never publish)
+/audit/
 
 # Python bytecode
 __pycache__/
