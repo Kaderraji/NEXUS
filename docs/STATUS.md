@@ -1,6 +1,6 @@
 # NEXUS — Status
 
-Last updated: 2026-12-10
+Last updated: 2026-12-12
 
 ## Done
 
@@ -95,30 +95,411 @@ Last updated: 2026-12-10
     idle tests were run three times with no retries. **117 headless** and **8
     WebKitGTK graphical** tests still pass. Observed: `active → idle` 2.05 s,
     `idle → crashed` 1.02 s, `idle → unloaded` 1.02 s.
+- **Phase 2B.4** — lifecycle coordinator and cross-engine integration
+  (M0–M5). Verdict: **PASS after M5 remediation**.
+  - M0–M3 replaced both adapters' ad-hoc lifecycle writes with one pure decision
+    table (`src/core/coordinator.rs`), an atomic `AppRegistry::commit_plan`, and
+    generation-bound tokens. M3.1 amended the WebKit contract; M3.2 moved the
+    persistence boundary; M3.3 rebuilt Chromium ownership classification
+    (E1–E6); M3.4 integrated the coordinator into the WebKit window.
+  - M4 audited the result and found one High defect: an adopted Chromium runtime
+    started the monitor timer but not its worker, so after a genuine NEXUS
+    restart it was never scanned. M4 also recorded the `Presence::Gone` evidence
+    gap, the `Installed + LiveWindowless` tracking dead end, and the inert WebKit
+    Retry while `Active`.
+  - M5 fixed them: binding an adopted runtime starts the single scan worker
+    (idempotent), a failed dispatch is reported and retried rather than dropped;
+    a dead singleton-lock owner maps to `Gone { clean: false }` so a crash while
+    NEXUS is offline is `Crashed`; `Installed + LiveWindowless` is refused without
+    a token; a main-frame failure while `Active` keeps the live view and offers a
+    working Reload banner. The docs were reconciled with the implemented
+    contract.
+  - Evidence: **191 headless tests** (130 lib + 61 integration) in debug and
+    **190** in release; **17 graphical Chromium tests** and **11 WebKitGTK
+    graphical tests** pass on `:0`; `cargo check --locked --all-targets`,
+    `cargo build --locked` and `make check` pass (`fmt`/`clippy` are not
+    installed). The two genuine   process-restart tests spawn a separate OS
+    process, prove the first has exited, and verify that the second process's
+    monitor alone records the clean close or the external kill.
+- **Phase 2B.4 M7** — single-instance ownership and monitor reliability
+  (`nexus/research/phase-2b.4/M7_REMEDIATION_REPORT.md`). Verdict: **PASS**.
+  - M7.1: `adw::Application::register()` + `is_remote()` now run before
+    `AppContext::build()`, database access and Chromium reconciliation. A
+    secondary process only forwards activation and exits.
+  - M7.2: a scan has a monotonic id; worker death (finished thread, closed
+    response channel, failed dispatch) always releases `in_flight`; the next
+    tick starts a replacement worker idempotently; overlapping scans are
+    refused.
+  - M7.3: a fresh WebKit runtime hides the previous banner before building the
+    new view, and a stale generation cannot reveal it again.
+  - M7.4: monitor failures are deduplicated per application, title and failure
+    episode; a completed scan advances the episode, so the same failure after
+    recovery is reported again.
+  - Evidence: **200 headless tests** (139 lib + 61 integration) in debug and
+    **199** in release; **18 Chromium graphical tests** and **12 WebKitGTK
+    graphical tests** pass on `:0`. The two-process test starts two real
+    binaries on one private D-Bus session and one database; the secondary did
+    not open the database, reconcile, monitor, write history or create a
+    duplicate browser, and the primary stayed alive when it exited. Cargo
+    `check --all-targets`, `build` and `make check` pass
+    (`rustfmt`/`clippy` are still skipped by `make check`; `cargo clippy` is
+    installed and reports one pre-existing constant-assertion warning).
+- **Phase 2B.4 M8** — integration audit
+  (`nexus/research/phase-2b.4/M8_INTEGRATION_AUDIT.md`). Verdict:
+  **CONDITIONAL**.
+  - Three High defects, each reproduced as a process abort: `close_all()` held
+    the window map across `window.close()`, the delete handler held the registry
+    across the dashboard refresh, and the WebKit window-close path held the
+    registry across `note()`. Nine Low and two Informational findings were
+    recorded (banner, empty-poll debounce, fmt/clippy debt, test hooks, newer
+    schema, engine-dir symlink, stale docs, delete leftovers, unused API).
+  - Three Medium: one-shot startup reconciliation was defeated by a transient
+    second Chrome main process; an adopted live-windowless runtime was failed by
+    the 15 s spawn deadline and left unmonitored; there was no database-level
+    ownership, so two D-Bus sessions could both manage the same database.
+- **Phase 2B.4 M8.1** — reentrancy remediation
+  (`nexus/research/phase-2b.4/M8_1_REMEDIATION_REPORT.md`). Verdict: **PASS**.
+  - `close_all` drains the map before closing, delete binds the result before
+    the dashboard refresh, and the WebKit close path returns transitions from
+    the commit/accept scope before `note()`. Each fix has a graphical test that
+    runs the callback with a live dashboard or window manager.
+  - Evidence: **208/207 headless** tests, **15 WebKitGTK graphical** tests and
+    **22/22 Chromium graphical** tests three times.
+- **Phase 2B.4 M8.2** — startup reconciliation, adopted runtime and database
+  ownership (`nexus/research/phase-2b.4/M8_2_REMEDIATION_REPORT.md`). Verdict:
+  **PASS**.
+  - Ambiguous startup evidence is retried: 12 attempts, 500 ms apart, fresh
+    `/proc` and X11 evidence each time. An ambiguous observation can never adopt,
+    spawn or allocate a token; a tracked runtime, probe, user open, deletion or
+    host drop cancels the retry.
+  - `RuntimeOrigin::{Spawned, Adopted}` makes the 15 s startup deadline
+    spawn-only. An adopted live-windowless runtime is `Idle`, stays monitored and
+    fails only when its process is verified dead.
+  - `nexus.owner.lock` in the canonical data directory is held through one open
+    descriptor for the process lifetime, acquired after `register()`/`is_remote`
+    and before the startup barrier and `AppContext`. Contention exits without
+    opening the database; the OS releases the lock on exit and on `SIGKILL`.
+  - Evidence: **214/213 headless** tests (153 lib + 61 integration in debug, 152
+    lib in release), **15 WebKitGTK graphical** tests, **27/27 Chromium
+    graphical** tests three times, `check`/`build`/`make check` pass.
+- **Phase 2B.4 M8.3** — final post-remediation audit
+  (`nexus/research/phase-2b.4/M8_3_FINAL_AUDIT.md`). Verdict: **PASS**.
+  - All six M8 findings are closed; M0–M7 invariants hold. Remaining items are
+    10 Low and 3 Informational, none a correctness defect in a supported flow.
+  - The lock's precise boundary is recorded: it covers one local data directory
+    that another process does not modify; path aliases, symlinks and D-Bus
+    sessions cannot bypass it, but deleting the lock file while NEXUS runs is
+    outside the trust boundary, and network filesystems are unsupported.
+  - The exact transient Chrome two-main condition remains not deterministically
+    reproduced; the retry policy and real adoption were verified separately.
+  - Evidence: 214/213 headless, 15 WebKitGTK graphical, 27/27 Chromium
+    graphical three times. Documentation was found stale and reconciled in M9.
+- **Phase 2B.4 M9** — capability foundation and scope gate
+  (`nexus/research/phase-2b.4/M9_CAPABILITY_PROPOSAL.md`). Discovery only; no
+  capability is implemented or authorized. The proposal compares the documented
+  candidates against the current source and ends with an explicit gate decision.
+  On 2026-12-12 the owner settled the D.6 policy for restricted WebKit downloads
+  (per-application directory, sanitised name, never overwrite or auto-open,
+  cancel on close and shutdown), and a probe showed that `download_started`
+  fires and WebKit accepts the destination before data is written. The gate is
+  now READY FOR IMPLEMENTATION REVIEW; implementation is still not authorized.
+- **Phase 2B.4 M9** — restricted WebKit download capability, implemented
+  (`nexus/research/phase-2b.4/M9_EXECUTION_REPORT.md`). Verdict: **PASS**.
+  - `src/webkit.rs` chooses the destination from the server name in
+    `decide-destination`. The name is reduced to one component, control and
+    Windows-invalid characters become `_`, leading/trailing whitespace and dots
+    are trimmed, the result is cut to 180 UTF-8 bytes with its extension kept,
+    and an unusable name becomes `download`. The name can never be a path.
+  - Each application writes only inside `<data>/downloads/<app-id>/` (`0700`).
+    A symlinked application directory is refused. An exclusive `.part` file
+    reserves the name; publication is an exclusive hard link, so an existing
+    file is never replaced. A transfer that ends before its declared size is
+    not published (WebKitGTK reports `finished` for such a transfer).
+  - Closing the window or NEXUS cancels the downloads of that runtime and
+    deletes its `.part` file. A download writes no lifecycle row, token,
+    receipt or history entry; the result appears in the existing banner.
+  - Evidence: **220/219 headless** tests, **25 WebKitGTK graphical** tests (8 new
+    download tests, 1 new symlink test), **27/27 Chromium graphical** tests,
+    `check`/`build` pass, `make check` passes when rustfmt/clippy are absent.
+    Six end-to-end cases, two apps and two concurrent downloads were exercised.
+
+- **Phase 2B.4 M10.1** — Ubuntu 24.04 compatibility, database downgrade guard
+  and desktop integration (`nexus/research/phase-2b.4/M10_1_EXECUTION_REPORT.md`).
+  Verdict: CONDITIONAL.
+  - GTK and libadwaita feature floors in `nexus/Cargo.toml` were lowered from
+    `v4_18`/`v1_9` to `v4_14`/`v1_5`, the Noble versions. `cargo check`,
+    `cargo build` and the headless tests run against real Ubuntu 24.04 dev
+    packages (GTK 4.14.5, libadwaita 1.5.0, WebKitGTK 6.0 2.52.6).
+  - `database::migrations::verify_supported` refuses a database whose
+    `user_version` is newer than `SUPPORTED_SCHEMA_VERSION` (3) or unreadable,
+    before any pragma with a side effect and before WAL is enabled. A refused
+    database stays byte for byte unchanged and gets no `-wal`/`-shm` file.
+  - `nexus/data/desktop/io.github.kaderraji.Nexus.desktop` and
+    `io.github.kaderraji.Nexus.metainfo.xml`, plus
+    `nexus/data/icons/hicolor/scalable/apps/io.github.kaderraji.Nexus.svg`.
+    `desktop-file-validate` passes; `appstreamcli validate` reports only the
+    missing homepage URL (no site exists to name).
+  - Evidence: 10 new database tests (27 in that file), a Noble build with real
+    Noble dev packages, 230 headless tests and `make check` on the host, 25
+    WebKitGTK graphical tests and the full Chromium graphical suite on `:0`,
+    and an end-to-end check of the guard with the release binary. See
+    `M10_1_EXECUTION_REPORT.md` for the verification map.
+
+- **Phase 2B.4 M10.2** — Debian package and clean-environment validation
+  (`nexus/research/phase-2b.4/M10_2_EXECUTION_REPORT.md`). Verdict: PASS.
+  - `nexus/packaging/build-deb.sh` stages the release binary and the four desktop
+    resources and builds `nexus-desktop` with `dpkg-deb`. Dependencies are
+    generated by `dpkg-shlibdeps` from the Noble-built binary, not translated
+    from `Cargo.toml`. No maintainer scripts, no files under `$HOME`.
+  - Artifact: `nexus-desktop_0.1.0-1_amd64.deb`, 977,346 bytes, SHA-256
+    `e29d5d25f687140197141c1f5a405ce01e0030b25cbef815d4b1802525f1a28a`.
+  - Installed in a clean Ubuntu 24.04 container: dependencies resolved by APT
+    (73 MB of downloads), files and modes correct, `desktop-file-validate` clean,
+    the icon resolves from the GTK icon theme to the installed SVG, and
+    `gio launch` starts the window from a directory outside the repository.
+  - A WebKit application loaded a real page (WebKitGTK 2.52.6), and a download
+    was saved under `downloads/<app-id>/`. With no browser installed, a Chromium
+    application reports a clear actionable error and NEXUS stays usable. With
+    Google Chrome mounted read-only into a second container and run as a normal
+    user, NEXUS started Chrome with `--app=` and the profile directory inside
+    `profiles/<profile-uuid>/chromium`, and detected its exit.
+  - Upgrade 0.1.0-1 → 0.1.0-2 kept all 39 user files byte-identical; `remove`
+    and `purge` removed every package file and left the user data intact; a
+    reinstall reused the existing database and profile.
+
+- **Phase 2B.4 M10.3** — GNOME Shell review and release readiness
+  (`nexus/research/phase-2b.4/M10_3_EXECUTION_REPORT.md`,
+  `M10_3_RELEASE_READINESS.md`). Verdict: CONDITIONAL.
+  - No Ubuntu 24.04 GNOME session was available and the environment had to stay
+    untouched, so the application grid, icon rendering, launcher association and
+    Wayland window identity are **unverified**. No VM or desktop software was
+    installed for this.
+  - Verified without a desktop: desktop entry, icon and AppStream metadata are
+    valid and use one ID; the icon renders at 16–256 px and resolves from the
+    installed hicolor theme; `appstreamcli` reports only the missing homepage.
+  - Release metadata was split into verified, optional and required. The
+    maintainer name and email are still a placeholder and must come from the
+    owner; no identity was invented.
+  - The M10.2 download note was reproduced deterministically: WebKit sends a
+    `response` policy decision, NEXUS handles only `navigation-action`, so a
+    response with an unsupported MIME type and no `Content-Disposition` cancels
+    the load (`Frame load interrupted`). The proposed fix is documented and not
+    applied.
+  - No source or packaging file changed; the artifact and its SHA-256 are
+    unchanged. 230 debug and 229 release tests pass, `make check` exits 0.
+
+- **Phase 2B.4 M10.4** — response policy for undisplayable downloads
+  (`nexus/research/phase-2b.4/M10_4_EXECUTION_REPORT.md`). Verdict: PASS.
+  - `src/webkit.rs` now handles the WebKit `response` policy decision: a
+    top-level `http`/`https` response whose MIME type the view cannot display
+    becomes a normal download instead of `Frame load interrupted`. Displayable
+    responses and every non-network URI keep the old behaviour.
+  - The existing download policy is unchanged (per-application directory, name
+    sanitising, exclusive `.part`, hard-link publication, cancel on close and
+    shutdown, no lifecycle write).
+  - Evidence: 2 new graphical tests (`/file` downloads, `/plain` still renders);
+    230 headless tests pass, `make check` exits 0, and all 6 existing download
+    graphical tests still pass.
+  - The `.deb` was not rebuilt, so the artifact predates this source change.
+    A download still logs `Frame load interrupted` and shows the reload banner
+    while the runtime is `Active`, exactly as an attachment download always has.
+
+- **Phase 2B.4 M10.5** — packaging corrections and release candidate
+  (`nexus/research/phase-2b.4/M10_5_EXECUTION_REPORT.md`,
+  `M10_5_RELEASE_CANDIDATE.md`). Verdict: CONDITIONAL.
+  - The package identity is now the owner's real one: `Kader Raji
+    <kaderraji9@gmail.com>`, homepage `https://github.com/Kaderraji/NEXUS` in
+    `control`, the changelog trailer and the AppStream metadata. `appstreamcli
+    validate --no-net` and `desktop-file-validate` are clean.
+  - `md5sums` lists payload files only, is sorted in the C locale, and is
+    verified with `md5sum -c` inside the build script.
+  - `nexus-desktop_0.1.0-2_amd64.deb` was built on Noble
+    (977,456 bytes, SHA-256
+    `c615180ccda8cd3e407e42839cc7d6d881b80108136ffde74036be43ca64b1cc`) and
+    installed, upgraded and purged in a clean Noble container. Four user files
+    stayed byte-identical; only the log changed after a launch.
+  - The uncommitted M10.4 `response` change was reviewed and included: it is
+    bounded, reuses the M9 download path, and both new tests pass.
+  - Open at that point: the WebKit graphical suite left a real `.part` file
+    after a cancelled download, and failed in two of ten full runs.
+
+- **Phase 2B.4 M10.6** — WebKit download cancellation and cleanup reliability
+  (`nexus/research/phase-2b.4/M10_6_EXECUTION_REPORT.md`,
+  `M10_6_DOWNLOAD_RELIABILITY.md`). Verdict: PASS.
+  - Root cause, measured with a file-operation trace: cleanup ran when the
+    cancel was requested, and WebKit then renamed its own
+    `<destination>.wkdownload` file onto the destination, so the removed file
+    came back. The entry had already been dropped, so the later `failed` signal
+    had nothing to clean.
+  - A second defect: `cancel_all` sent `Download::cancel()` twice to the same
+    object. WebKitGTK 2.52.6 aborts the process then (SIGSEGV in 9 of 10 runs
+    of a new repeated-cancel test).
+  - The correction keeps each download owned until `finished` or `failed`,
+    cancels it once, removes the `.part` file and its `.wkdownload` companion at
+    that completion point, logs removal errors, stops the web process at most
+    once, and adds `cancel_downloads()` for a cancel without process stop. A
+    `Frame load interrupted` load failure no longer replaces a download message
+    with a page error; the lifecycle observation for it is unchanged.
+  - Evidence: 10 of 10 targeted cancellation tests for close, shutdown, failure
+    cleanup and repeated cancel; 10 consecutive complete WebKit graphical
+    suites with 30 of 30 tests each and no failure; 2 complete Chromium suites;
+    230 debug and 229 release tests; `make check` exits 0. `rustfmt` is not
+    installed, so the formatting gate was not run.
+
+- **Phase 2B.4 M10.7** — final Ubuntu release candidate
+  (`nexus/research/phase-2b.4/M10_7_EXECUTION_REPORT.md`,
+  `M10_7_RELEASE_CANDIDATE.md`). Verdict: PASS.
+  - `nexus-desktop_0.1.0-3_amd64.deb` was built on Noble 24.04.5 with rustc and
+    cargo 1.93.1 from the reconciled source that contains M10.6. Artifact:
+    975,636 bytes, SHA-256
+    `aed137438f7e93d832160799b3b1bbb13bb76a33527407440c7409f82b6f2062`.
+  - Provenance: the packaged binary is byte-identical to the release binary of
+    that build (`a5cade37…`), and the source used for it matches the working
+    tree (`src/webkit.rs` `c434a48c…`, `src/ui/app_window.rs` `bb91d024…`,
+    `tests/webkit_graphical.rs` `a5681cac…`).
+  - Clean Noble container: APT resolved the dependencies and installed the
+    package; the desktop entry, icon and AppStream file are in place;
+    `dpkg --verify` is clean; the dashboard starts, an application opens, a
+    WebKitGTK 2.52.6 page renders, a download is saved with exact bytes, closing
+    the window during a slow transfer leaves no `.part` file, and an orderly
+    shutdown during a transfer leaves none either. Three applications got three
+    separate profiles. With no browser installed, a Chromium application shows
+    the established error dialog and NEXUS stays usable.
+  - Upgrade from `0.1.0-2` to `0.1.0-3` kept every stable user file identical
+    (database, owner lock, profile owner file, downloaded file); `remove`,
+    `reinstall` and `purge` left the data unchanged and the database readable.
+  - Known behaviour, not a package defect: an application whose start address
+    is a download is recorded as `Error` after the interrupted navigation, even
+    though the file is saved. It is visible in the dashboard and pre-dates this
+    phase.
+
+- **Phase 2B.4 M10.8** — download navigation outcome and dashboard state
+  (`nexus/research/phase-2b.4/M10_8_EXECUTION_REPORT.md`,
+  `M10_8_OUTCOME_SEMANTICS.md`). Verdict: PASS.
+  - Root cause, measured from the event order: the response policy calls
+    `decision.download()`, WebKit then stops the navigation and reports `Frame
+    load interrupted` about 3.5 ms later, and the adapter sent that as a page
+    load failure. `Launching + LoadFailed` always records `Error`, so an
+    application that never reached a page was marked failed while its download
+    was still being saved. The `WebKitDownload` object did not exist yet at that
+    moment, so "a download is active" cannot decide it.
+  - Correction: `WebEvent::LoadFailed` now carries `interrupted_by_download`, set
+    by a per-view flag that the policy sets in the same call that starts the
+    download and that the load-failure handler consumes and clears. Such an
+    interruption records no page failure. The new WebKit-only observation
+    `Observation::DownloadOutcome { saved }` settles the launch: in `Launching`,
+    a saved file gives `Active` (`the launch saved a download`) and a failed
+    transfer gives `Error` (`the launch download failed`). In `Active`, `Idle`
+    and terminal states it records nothing, so a download from a loaded page is
+    still only a banner fact. `DownloadSaved` and `DownloadFailed` report
+    through the existing `observe` path, so the generation/token checks refuse
+    stale outcomes. No new lifecycle state, no schema change, no new dependency.
+  - Accepted limitation: a direct download cancelled by closing the window is
+    not reported as successful, but it ends in `Error` through the existing
+    window-close rule, with the reason `the window closed before the launch
+    completed`.
+  - Evidence: 7 new window tests assert persisted lifecycle state, stored reason
+    and banner for success, genuine failure, failed download, cancelled
+    download, ordinary page, stale generation and completion/cancellation race;
+    10 consecutive complete WebKit graphical suites with 37 of 37 tests each and
+    no orphaned `.part` or `.wkdownload` file; 2 complete Chromium suites; 230
+    debug and 229 release tests; `make check` exits 0. `rustfmt` and `clippy` are
+    not installed, so those two gates were not run.
+  - The M10.8 sources are in the working tree only. `0.1.0-3` does not contain
+    them.
+
+- **Phase 2B.4 M10.9** — Ubuntu release candidate `0.1.0-4`
+  (`nexus/research/phase-2b.4/M10_9_EXECUTION_REPORT.md`,
+  `M10_9_RELEASE_CANDIDATE.md`). Verdict: PASS.
+  - `nexus-desktop_0.1.0-4_amd64.deb` was built on Noble 24.04.5 with rustc and
+    cargo 1.93.1 from the reconciled source that contains M10.8. Artifact:
+    981,196 bytes, SHA-256
+    `92a4b9ee1442d346543db7450b8d21c1844c973e2baf0bd3ddc2caf11a354214`.
+  - Provenance: the packaged binary is byte-identical to the release binary of
+    that build (`7d06db36…`); the source hashes match the working tree and the
+    M10.8 code paths and seven regression tests are in that source.
+  - Clean Noble container: APT resolved the dependencies and installed the
+    package; desktop entry, icon and AppStream file are in place;
+    `dpkg --verify` is clean; `desktop-file-validate` and
+    `appstreamcli validate --no-net` exit 0; the dashboard starts, a WebKitGTK
+    2.52.6 page renders, and the database is at schema 3 with
+    `integrity_check` = `ok`.
+  - M10.8 behaviour through the installed graphics: a direct download ends
+    `active` with `the launch saved a download` and no false error; an
+    unreachable address still ends `Error`; a truncated transfer ends `Error`
+    with `the launch download failed`; a window closed during a slow transfer
+    removes `.part` and `.wkdownload` and ends `Error` with the window-close
+    reason; five applications got five profiles; with no browser installed the
+    Chromium application shows the established error dialog.
+  - Upgrade from `0.1.0-3` to `0.1.0-4` kept every stable user file identical
+    except the SQLite SHM index; `remove`, `reinstall` and `purge` left the data
+    readable.
+  - Regression: 230 debug and 229 release tests pass, `make check` exits 0, ten
+    WebKit graphical suites pass with 37 of 37 tests and no orphaned `.part` or
+    `.wkdownload`, and two Chromium graphical suites pass. `rustfmt` and
+    `clippy` are not installed, so those gates were not run.
+
+- **Phase 2B.4 M10.10** — Ubuntu 26.04 compatibility of `0.1.0-4`
+  (`nexus/research/phase-2b.4/M10_10_EXECUTION_REPORT.md`,
+  `M10_10_COMPATIBILITY_MATRIX.md`). Verdict: PASS.
+  - The same artifact (size and SHA-256 unchanged) installed in a clean Ubuntu
+    26.04.1 container with GTK 4.22.4, libadwaita 1.9.1, GLib 2.88.0 and
+    WebKitGTK 2.52.6; `dpkg --verify` clean, no maintainer scripts, `apt-get
+    check` and `dpkg -C` exit 0.
+  - Under X11 (Xvfb + openbox): dashboard and database at schema 3, eight
+    applications with eight profiles, clean close and exit 0. Every accepted
+    M10.8 outcome reproduced: direct download `active` with `the launch saved a
+    download`, unreachable host `Error` with `the page failed to load`, truncated
+    transfer `Error` with `the launch download failed`, window close during a
+    slow transfer `Error` with the window-close reason and no stray `.part`.
+  - Chrome 159 launched, its window was attributed, the runtime exited cleanly
+    and unrelated Chrome processes survived. Ten WebKit graphical suites passed
+    (37 tests each); two Chromium suites passed on the 26.04 host. The Chromium
+    suite could not run inside the container because the prebuilt test binary
+    embeds the host build path and the container has no Brave.
+  - GNOME Shell and native Wayland remain unverified; the 26.04 test ran on X11
+    only. `rustfmt` and `clippy` are still not installed.
 
 ## In progress
 
-Nothing is mid-change. Phase 2B.3.1 is complete. Phases 2B.1, 2B.1.1, 2B.2, 2B.3
-and 2B.3.1 are committed on branch `feat/phase-1-foundation` as atomic commits.
+Nothing is mid-change. Phase 2B.4 M0–M10.10 are complete and uncommitted. Phases
+2B.1, 2B.1.1, 2B.2, 2B.3 and 2B.3.1 are committed on branch
+`feat/phase-1-foundation` as atomic commits.
 
 ## Next steps
 
-1. Review Phases 2B.1, 2B.1.1, 2B.2, 2B.3 and 2B.3.1 against their gates, then
-   commit in small atomic commits (the phase rule forbade committing during the
-   work).
-2. Reopening a window for an application that is `Idle`: the browser is alive but
-   has no window, and Open currently does nothing. Asking the running browser for
-   a window is a deliberate action with its own semantics, so it was left out of
-   the correction.
-3. Closing and refocusing a Chromium window from NEXUS: both need X11 event
+1. Review Phase 2B.4 M0–M8.2 and the M8.3/M9 reports, then commit in small
+   atomic commits (the phase rules forbade committing during the work).
+2. M9 is implemented and reviewed. Read `M9_EXECUTION_REPORT.md` for the
+   evidence, the known limits (hard-link publication, no size check for chunked
+   responses, stale `.part` files are never swept) and the security review.
+3. Reopening a window for an application that is `Idle`: the browser is alive but
+   has no window, and Open adopts it without producing a window. Asking the
+   running browser for a window needs a control channel or X11 event sending, so
+   it was left out of the correction.
+4. Closing and refocusing a Chromium window from NEXUS: both need X11 event
    sending (`WM_DELETE_WINDOW`, `_NET_ACTIVE_WINDOW`) and a UI decision, and were
    deliberately left out of 2B.3 (no lifecycle action exists that could close the
-   wrong window).
-4. WebKit hardening still open from 2B.2: download destination/UI, permission
-   prompts, popup handling, and per-type website-data persistence tests.
-5. Measurement debt: the runtime numbers are single-page, debug-build and
+   wrong window). `xdotool`/`wmctrl` are not installed on this host.
+5. WebKit hardening still open from 2B.2: permission prompts, popup handling,
+   and per-type website-data persistence tests. Restricted downloads are
+   implemented (M9).
+6. Measurement debt: the runtime numbers are single-page, debug-build and
    single-sample; a real-page, release-build comparison against Phase 0.5 is
    still open.
+7. Remaining Low findings carried from M8.3: engine-directory symlink inside a
+   profile (L6), fmt/clippy debt (L3), banner not cleared by a successful load
+   (L1), empty-poll debounce (L2), and delete leftovers (L8). The newer-schema
+   item (L5) is closed by M10.1.
+8. Packaging is done and tested but not published or distributed: the `.deb` is
+   unsigned, no APT repository exists, and there is no update mechanism. A real
+   GNOME Shell session (application grid, icon rendering, native Wayland window
+   association) is still untested. See
+   `nexus/research/phase-2b.4/M10_9_RELEASE_CANDIDATE.md`.
+9. The next release step is a decision, not work: package signing, a repository
+   and the overlay of a real GNOME session remain open. The `0.1.0-4` artifact
+   matches the current `src/` and replaces `0.1.0-3`; the older artifacts are
+   kept as historical candidates.
 
 ## Blockers
 
@@ -127,14 +508,36 @@ None. Known limitations of the current build:
 - Chromium runs in an external browser: native Wayland windows are not
   attributed, `x11-utils` is required, permissions/popups follow the browser's
   own settings, and no close/focus action exists in the UI.
+- Cross-session ownership is enforced by `nexus.owner.lock` in the canonical
+  data directory, held through one open descriptor for the process lifetime and
+  acquired before the startup barrier and `AppContext`. The guarantee covers a
+  local filesystem and a data directory that another process does not modify;
+  network filesystems are not supported, and deleting the lock file while NEXUS
+  runs is outside the trust boundary.
+- Startup reconciliation retries ambiguous Chromium evidence 12 times at 500 ms
+  with fresh evidence, then reports it and waits for the user to open the
+  application. The exact transient second-main condition was not reproduced
+  deterministically; the retry policy and unique-owner adoption were verified
+  separately.
 - `Auto` still resolves to WebKit at launch without rewriting the stored
   preference; the Chromium brand is chosen explicitly per application.
-- Downloads, popups, file uploads and every permission request are refused, with
-  no UI; service-worker offline interception is not verified.
+- Popups, file uploads and every permission request are refused, with no UI;
+  service-worker offline interception is not verified. Restricted downloads are
+  implemented (M9, and M10.4 for a response with no disposition). A download
+  still logs one `Frame load interrupted` warning because WebKit reports the
+  cancelled navigation; since M10.6 that report no longer replaces the download
+  message with a page error, and since M10.8 it no longer records a page load
+  failure either. A crashed web process can still leave `.part` and
+  `.wkdownload` files, which are never published.
 - No automatic unloading, scheduler, memory policy, profile deletion, backup or
   cross-engine migration. Deleting an application never closes its Chromium
   window and never deletes profile data.
-- Hard-killing NEXUS can leave a row saying `Active`; the next open records
-  `Crashed → Recovering` rather than reconciling at startup. A row left `Idle`
-  is kept as `Idle` and reconciled on open, because the browser may still be
-  running without a window.
+- A database newer than this build is refused at startup (closed by M10.1):
+  the file stays unchanged and the process exits non-zero.
+- The engine subdirectory inside a profile is not symlink-checked (M8.3-L6); a
+  same-user link inside the `0700` profile can redirect that engine's data.
+- Hard-killing NEXUS can leave a row saying `Active`; the next start reconciles
+  it against live Chromium evidence before reuse: a clean end is
+  `Unloading → Unloaded`, a verified-dead lock owner is `Crashed`, and uncertain
+  evidence writes nothing. A row left `Idle` is kept as `Idle` and reconciled on
+  open, because the browser may still be running without a window.

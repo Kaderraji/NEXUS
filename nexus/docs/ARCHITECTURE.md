@@ -12,8 +12,8 @@ SQLite file. No local server, no async runtime, no `unsafe`.
 | `core::lifecycle` | state enum and transition table | touch the database |
 | `core::events` | the persisted transition record | encode UI text |
 | `core::window_manager` | one window per app, reuse, close tracking | read the database |
-| `database::connection` | pragmas (foreign keys, WAL, busy timeout) | contain SQL statements for tables |
-| `database::migrations` | versioned schema upgrades | be edited after release |
+| `database::connection` | pragmas (foreign keys, WAL, busy timeout), schema acceptance | contain SQL statements for tables |
+| `database::migrations` | versioned schema upgrades, downgrade guard | be edited after release |
 | `database::repositories` | prepared statements, row mapping | validate business rules |
 | `models` | data types and input validation | perform I/O |
 | `profiles` | profile paths, creation, inspection, `owner.json` | launch a browser engine |
@@ -36,6 +36,76 @@ Two invariants keep this honest:
 exit code. The reason is concrete: integration tests under `tests/` cannot
 import a binary crate, and testing the database and lifecycle layers requires
 the library target. `main.rs` stays four lines of glue.
+
+## Startup and single-instance ownership
+
+`src/application.rs` starts in this order:
+
+1. Resolve XDG paths, load `settings.toml`, install logging.
+2. Initialise GTK/libadwaita (`adw::init`).
+3. Build the `adw::Application` and call `register()`.
+4. Check `is_remote()`. A remote process forwards activation through `run()`
+   and exits; it does not build `AppContext`.
+5. Acquire the database ownership lock: `InstanceLock::acquire(data_dir)`
+   (`src/core/instance_lock.rs`).
+6. Run the startup test gate.
+7. Only the process that holds the lock builds `AppContext` (which opens the
+   database and reconciles persisted applications), applies the theme, connects
+   `activate`/`shutdown` and calls `run()`.
+
+The database open fails closed: `database::connection::open` reads
+`PRAGMA user_version` and refuses a database newer than this build supports
+before any pragma with a side effect, any migration and any lifecycle write. A
+refused database is left unchanged and the process exits with the reason on
+stderr (M10.1). `docs/DATABASE.md` has the version table.
+
+Steps 3–4 are the session-bus single-instance gate: the name is held for the
+primary's lifetime and released on exit, so a later process can become primary.
+A secondary that is remote forwards activation and exits.
+
+Step 5 closes the cross-session gap. The GApplication name only serialises
+processes on one D-Bus session; two sessions (for example two
+`dbus-run-session` environments) can each own the name while pointing at the
+same XDG data directory. `nexus.owner.lock` in the canonical data directory is
+locked with `std::fs::File::try_lock` and held through one open descriptor for
+the whole process life. It is acquired before the startup barrier and before
+`AppContext::build_with_ownership` (the lock-taking constructor is private; the
+public `AppContext::build` also acquires). Contention is checked and
+fail-closed: the process logs that it will not manage runtimes and exits with
+`SUCCESS` before opening the database. Permission or I/O failures remain
+ordinary startup errors. The file is never deleted and never reclaimed by PID
+or timestamp; the operating system releases the lock on normal exit, on a
+crash and on `SIGKILL`, and a stale file is harmless. The data directory is
+canonicalised first, so a symlinked `XDG_DATA_HOME`, a relative path or a
+symlinked parent resolves to the same lock file.
+
+A second context for the same domain in one process shares the already-held
+claim through a static `Weak` registry instead of opening a second descriptor.
+Ownership is process-held by design; the in-process restart fixtures rely on
+this and production has one context.
+
+The ownership guarantee covers a local filesystem and a data directory that
+another process does not modify. Network filesystems are not supported. Deleting
+or replacing `nexus.owner.lock` while NEXUS runs is outside the trust boundary:
+the lock is attached to the file inode, so a same-user process that does this
+could create a second domain. NEXUS never deletes or renames the file, and no
+path alias or D-Bus session can bypass the check.
+
+`AppContext::build` also calls `ChromiumHost::reconcile`; this is safe because a
+secondary process never reaches it and a process that loses the lock exits
+before it.
+
+The two-process regression
+(`a_second_nexus_process_cannot_own_the_primary_runtime` in
+`tests/chromium_graphical.rs`) starts two real `nexus` binaries against one
+database and one private D-Bus session. Three M8.2 regressions
+(`a_separate_dbus_session_cannot_own_the_same_database`,
+`a_database_owner_crash_releases_the_lock_and_a_race_has_one_winner`,
+`a_symlinked_data_path_cannot_bypass_database_ownership`) use separate private
+D-Bus sessions. They prove that a cross-session loser opens no database, writes
+no row, starts no worker and creates no duplicate browser; that `SIGKILL`
+releases the claim; that a race has exactly one winner; and that a symlinked data
+path cannot bypass the owner.
 
 ## Ownership and the dashboard refresh hook
 
@@ -130,20 +200,24 @@ untouched. There is no ephemeral fallback.
 
 ### Events and lifecycle
 
-`WebRuntime` reports `WebEvent`s on the main context; `ui::app_window` decides
-what each means for `lifecycle_events`. Active is reached only when the main
-frame finishes an `http`/`https` load — the internal `about:blank` load every new
-view performs is ignored. A main-frame failure during launch records `Error` and
-shows a Retry page. A web-process termination records `Crashed` (or `Error` if
-the first load never finished) and shows a Recover page. Recovery **rebuilds**
-the session and view; the old process is terminated and a generation counter
-discards any callback queued by the replaced view. Retry re-reads the application
-row, so an edited URL is used without reopening the window. Window close records
+`WebRuntime` reports `WebEvent`s on the main context; `ui::app_window` presents
+them to the pure coordinator, which decides what they mean for
+`lifecycle_events`. Active is reached only when the main frame finishes an
+`http`/`https` load — the internal `about:blank` load every new view performs is
+ignored. A main-frame failure during launch records `Error` and shows a Retry
+page. A main-frame failure while `Active` records nothing: the live view stays
+visible and a Reload banner navigates the same runtime back to the registered
+address. A web-process termination records `Crashed` (or `Error` if the first
+load never finished) and shows a Recover page. Recovery **rebuilds** the session
+and view; the old process is terminated and a generation counter discards any
+callback queued by the replaced view. Retry re-reads the application row, so an
+edited URL is used without reopening the window. Window close records
 `Unloading → Unloaded` (or `Error` when closed before the first load) and drops
 the runtime.
 
 `WebRuntime` never writes lifecycle rows and `app_window` never calls SQL; it
-goes through `AppRegistry`. This keeps the engine replaceable and the state
+presents evidence to the coordinator and commits through
+`AppRegistry::commit_plan`. This keeps the engine replaceable and the state
 machine the single source of truth.
 
 ## Chromium runtime (external)
@@ -182,7 +256,37 @@ but the browser process is not, `Unloaded` only when the browser ended cleanly,
 `Crashed` for an abrupt end, `Error` when no window appears before the deadline.
 An `Idle` runtime stays tracked, so the browser's later exit is still classified;
 the process, its profile and its singleton lock are never touched. There is no
-automatic retry and no termination path at all.
+termination path at all.
+
+### Spawned versus adopted runtimes
+
+Every tracked runtime records `RuntimeOrigin::{Spawned, Adopted}`. `spawn()`
+sets `Spawned`; `bind()` sets `Adopted` from a verified live owner. The 15 s
+startup deadline applies only to `Spawned + Launching`. An adopted runtime with
+no attributed window is `Idle`, never `Launching`, so a live browser that NEXUS
+did not start is not failed merely because it has no window. A later attributed
+window moves `Idle → Active`; a verified dead process still produces the normal
+`Crashed` or `Unloaded` end evidence, and uncertain evidence produces nothing.
+
+### Startup reconciliation
+
+`reconcile()` at startup adopts a uniquely verified owner and never spawns. When
+`owner::inspect` returns `Uncertain { MultipleCandidates }` (Chrome briefly
+exposes a second main process), no adoption, spawn or token allocation happens.
+The ambiguity is retried on the main context: 12 attempts, 500 ms apart, with a
+fresh `/proc` enumeration, X11 evidence and singleton-lock read on every
+attempt. A tracked runtime, an in-flight probe, a user `open()`, deletion or host
+destruction cancels the retry; the callback holds only a `Weak` handle and
+`Drop` removes the GLib source. After the twelfth attempt, NEXUS reports the
+ambiguity and waits for the user to open the application. A second
+reconciliation cannot replace a tracked or probing runtime, so it cannot
+allocate a second generation.
+
+Each retry is a synchronous probe on the main context, the same shape as the
+original startup pass; the total startup delay is bounded by the attempt budget
+plus probe time. The exact transient Chrome two-main condition was not
+reproduced deterministically; the retry policy, the no-adoption rule and real
+unique-owner adoption are covered by tests instead.
 
 ## Threading
 
@@ -200,6 +304,36 @@ observations, errors), and the main context drains them on a 250 ms timer that
 also requests a scan about once a second while a runtime is tracked. No widget,
 `RefCell` guard, `WebRuntime` or Chromium handle crosses the boundary.
 
+## WebKit downloads
+
+A download belongs to the runtime that started it, and to no lifecycle row. The
+`download-started` signal keeps the `Download` object; `decide-destination`
+supplies the server's suggested name, which is treated as untrusted text:
+
+1. Keep only the last `/` or `\` component, replace control and
+   Windows-invalid characters with `_`, trim whitespace and dots, cut to 180
+   UTF-8 bytes but keep a short extension. An unusable name becomes `download`.
+2. Create the application directory `<data>/downloads/<app-id>/` with mode
+   `0700`. A symlink in its place is refused; the capability never writes
+   through it.
+3. Reserve `<name>.part` with `create_new` and give that path to WebKit. A name
+   that is already taken, or whose final file exists, moves to `name (1)`, then
+   `name (2)` and so on.
+4. On `finished`, compare the saved size with the declared `Content-Length` (a
+   truncated connection still reports `finished`). Publish with an exclusive
+   hard link, which refuses to replace an existing file, then remove `.part`.
+   On failure or cancellation, remove `.part`.
+
+Dropping the runtime cancels its downloads, which is what both a window close
+and a NEXUS shutdown do. A callback after that point sees a closed tracker and
+writes nothing. The result is reported through `WebEvent::DownloadSaved` or
+`DownloadFailed` and shown in the window banner; the coordinator is never
+called. Chromium is unchanged.
+
+Limits: publication needs a filesystem with hard links (tested on ext4/tmpfs);
+a response without `Content-Length` cannot be checked for completeness; a crash
+can leave a `.part` file, which is never published or presented as a download.
+
 ## Errors
 
 `NexusError` is the single error type (`database`, `io`, `config`, validation,
@@ -216,10 +350,11 @@ tokens into the log file.
 No embedded Chromium, no window-close or focus action for external browsers, no
 scheduler, no automatic unloading, no memory-pressure policy, no
 permission-management UI for Chromium (its own settings apply), no download
-support, and no profile deletion/backup/migration. Popups, downloads and
-file-chooser requests are refused by policy in WebKit; permission requests are
-denied by default there. Those are explicit limitations, not features that
-silently do nothing.
+manager, history, resume or automatic opening, and no profile
+deletion/backup/migration. Popups and file-chooser requests are refused by
+policy in WebKit; permission requests are denied by default there. WebKit
+downloads are limited to the flow below. Those are explicit limitations, not
+features that silently do nothing.
 
 ## Database choice
 

@@ -9,6 +9,35 @@ SQLite at `~/.local/share/nexus/nexus.db`, opened with:
 | `busy_timeout` | 5 s | tolerate a second process momentarily holding the lock |
 
 Foreign keys are per connection, so `database::connection` sets them every time.
+`journal_mode = WAL` is persistent in the file, so it is set only after the
+schema version is accepted (see below); a database this build does not
+understand is never switched to WAL.
+
+## Schema compatibility (downgrade guard)
+
+Startup reads `PRAGMA user_version` before the first statement that can write.
+`database::migrations::verify_supported` compares it with
+`SUPPORTED_SCHEMA_VERSION`, which is derived from the migration list (currently
+3).
+
+| Database version | Result |
+|---|---|
+| 0 (fresh, empty file) | migrated normally |
+| 1 or 2 (older supported) | migrated normally |
+| 3 (current) | opened, nothing applied |
+| above 3, or negative | refused: `NexusError::SchemaTooNew` / `SchemaUnreadable` |
+| not an SQLite database | refused: `NexusError::SchemaUnreadable` |
+
+A refused database is not migrated, not downgraded, not deleted and not
+recreated. Reading the version does not modify the file, and the refusal happens
+before `journal_mode` is set, so the file is left byte for byte unchanged and no
+`-wal`/`-shm` file appears. The process writes the reason to stderr and the log
+and exits with a failure code; the user is told to install a newer NEXUS or to
+use a different data directory.
+
+The check runs in `database::connection::open` and again at the start of
+`run_migrations`, so a caller that builds its own connection is still refused.
+`tests/database_tests.rs` covers each row of the table above.
 
 ## Schema (version 3)
 
