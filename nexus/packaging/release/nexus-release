@@ -1,0 +1,793 @@
+#!/usr/bin/env python3
+"""nexus-release - fail-closed checksum manifest and OpenPGP signature tool.
+
+This tool is release engineering helper code. It is NOT part of the NEXUS
+runtime, and it has no dependency outside the Python standard library and
+GnuPG.
+
+Commands
+--------
+  create-manifest  Build a deterministic SHA-256 manifest for a directory of
+                   release artifacts.
+  sign-manifest    Create a detached OpenPGP signature over the manifest with
+                   an explicitly named key.
+  verify-release   Verify the signature first, then the checksums.
+
+Design rules
+------------
+  * No default signing key. The key must be named on the command line.
+  * No default trust. The expected signer fingerprint must be supplied.
+  * No overwrite. Existing output files are refused unless --overwrite is
+    given.
+  * No symlinks, no path separators and no control characters in artifact
+    names.
+  * Nonzero exit status on every failure. 1 = verification failed,
+    2 = usage or configuration error.
+
+Exit status
+-----------
+  0  success
+  1  verification failed
+  2  usage, input or configuration error
+
+The checksum manifest is the conventional `sha256sum` text format:
+
+  <64 lowercase hex>  <filename>\n
+
+Two spaces separate the hash from the name. Lines are sorted by filename,
+byte order under the C locale. A filename that this format cannot represent
+unambiguously is rejected when the manifest is created, not escaped.
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+MANIFEST_BASENAME = "SHA256SUMS"
+SIGNATURE_SUFFIX = ".asc"
+
+# Deliberately narrow: one path component, no shell metacharacters, no
+# whitespace, no backslash, no control characters. This is narrower than
+# sha256sum can represent, which is intentional.
+FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}$")
+HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+FPR_RE = re.compile(r"^[0-9A-F]{40}$")
+KEYID_RE = re.compile(r"^[0-9A-F]{16}$")
+MANIFEST_LINE_RE = re.compile(r"^([0-9a-f]{64})  ([^ ].*)$")
+
+MAX_NAME = 200
+CHUNK = 128 * 1024
+
+EXIT_FAIL = 1
+EXIT_ERROR = 2
+
+
+class Failure(Exception):
+    """A verification failure (exit 1)."""
+
+
+class UsageError(Exception):
+    """A usage or configuration error (exit 2)."""
+
+
+def err(message):
+    sys.stderr.write("error: %s\n" % message)
+
+
+def info(message):
+    sys.stdout.write("%s\n" % message)
+
+
+def normalize_fingerprint(text):
+    value = text.strip().upper()
+    if value.startswith("0X"):
+        value = value[2:]
+    value = value.replace(" ", "")
+    return value
+
+
+def require_fingerprint(text, option):
+    value = normalize_fingerprint(text)
+    if FPR_RE.match(value):
+        return value
+    if KEYID_RE.match(value):
+        return value
+    raise UsageError(
+        "%s must be a full 40-hex fingerprint or a 16-hex long key ID; got %r"
+        % (option, text)
+    )
+
+
+def is_within(path, directory):
+    path = os.path.realpath(path)
+    directory = os.path.realpath(directory)
+    return os.path.commonpath([path, directory]) == directory
+
+
+def check_artifact_name(name):
+    if not isinstance(name, str) or not name:
+        raise UsageError("empty artifact name")
+    if name in (".", ".."):
+        raise UsageError("artifact name %r is not allowed" % name)
+    if "/" in name or os.sep in name or (os.altsep and os.altsep in name):
+        raise UsageError("artifact name %r contains a path separator" % name)
+    if "\\" in name:
+        raise UsageError(
+            "artifact name %r contains a backslash, which sha256sum would "
+            "escape; reject the file rather than write an ambiguous manifest"
+            % name
+        )
+    if not FILENAME_RE.match(name):
+        raise UsageError(
+            "artifact name %r is outside the safe character set "
+            "(expected %s)" % (name, FILENAME_RE.pattern)
+        )
+    if len(name.encode("utf-8")) > MAX_NAME:
+        raise UsageError("artifact name %r is too long" % name)
+    return name
+
+
+def lstat_regular(path, label):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        raise Failure("%s is missing: %s" % (label, path))
+    except OSError as exc:
+        raise Failure("%s cannot be read: %s (%s)" % (label, path, exc.strerror))
+    if stat.S_ISLNK(st.st_mode):
+        raise Failure("%s is a symlink, which is not allowed: %s" % (label, path))
+    if not stat.S_ISREG(st.st_mode):
+        raise Failure("%s is not a regular file: %s" % (label, path))
+    if st.st_size == 0:
+        raise Failure("%s is empty: %s" % (label, path))
+    return st
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb", buffering=0) as handle:
+        while True:
+            chunk = handle.read(CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def unique_regular_files(directory, exclude):
+    """Return sorted regular file names in `directory`, minus `exclude`."""
+    entries = []
+    for name in sorted(os.listdir(directory)):
+        if name in exclude:
+            continue
+        if name.startswith("."):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            st = os.lstat(path)
+        except OSError as exc:
+            raise Failure("cannot stat %s: %s" % (path, exc.strerror))
+        if stat.S_ISLNK(st.st_mode):
+            raise Failure(
+                "refusing to list symlink %r in the artifact directory" % name
+            )
+        if stat.S_ISREG(st.st_mode):
+            check_artifact_name(name)
+            entries.append(name)
+    return entries
+
+
+def write_atomically(path, data, overwrite):
+    if os.path.lexists(path):
+        if not overwrite:
+            raise UsageError(
+                "refusing to overwrite existing file %s (use --overwrite)" % path
+            )
+        st = os.lstat(path)
+        if stat.S_ISDIR(st.st_mode):
+            raise UsageError("output path is a directory: %s" % path)
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    fd, temp_path = tempfile.mkstemp(prefix=".nexus-release-", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, 0o644)
+        if os.path.lexists(path) and not overwrite:
+            raise UsageError("refusing to overwrite existing file %s" % path)
+        os.replace(temp_path, path)
+    except BaseException:
+        if os.path.lexists(temp_path):
+            os.unlink(temp_path)
+        raise
+
+
+# --------------------------------------------------------------------------
+# GnuPG helpers
+# --------------------------------------------------------------------------
+
+
+def gpg_base(gpg_home):
+    argv = ["gpg", "--homedir", gpg_home]
+    argv += [
+        "--batch",
+        "--no-tty",
+        "--no-options",
+        "--pinentry-mode",
+        "error",
+        "--no-auto-key-retrieve",
+        "--no-auto-check-trustdb",
+    ]
+    return argv
+
+
+def run_gpg(argv, label):
+    try:
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except FileNotFoundError:
+        raise UsageError("gpg is not installed")
+    except OSError as exc:
+        raise UsageError("cannot run gpg: %s" % exc)
+    return proc
+
+
+def secret_signing_fingerprints(gpg_home):
+    """Return the set of primary and signing-subkey fingerprints in a keyring."""
+    proc = run_gpg(
+        gpg_base(gpg_home) + ["--with-colons", "--list-secret-keys"], "list"
+    )
+    if proc.returncode != 0:
+        raise UsageError(
+            "cannot list secret keys in %s: %s"
+            % (gpg_home, proc.stderr.decode("utf-8", "replace").strip())
+        )
+    fingerprints = []
+    pending_primary = None
+    for raw in proc.stdout.decode("utf-8", "replace").splitlines():
+        fields = raw.split(":")
+        record = fields[0]
+        if record == "sec":
+            pending_primary = None
+        elif record == "fpr" and len(fields) > 9:
+            fpr = fields[9].upper()
+            fingerprints.append(fpr)
+            if pending_primary is None:
+                pending_primary = fpr
+        elif record == "ssb":
+            pass
+    return set(fingerprints)
+
+
+def sign_with_key(gpg_home, key_id, manifest, signature, overwrite):
+    available = secret_signing_fingerprints(gpg_home)
+    if not available:
+        raise Failure("no secret keys are present in %s" % gpg_home)
+
+    if FPR_RE.match(key_id):
+        if key_id not in available:
+            raise Failure(
+                "requested signing key %s is not present in %s" % (key_id, gpg_home)
+            )
+    else:  # 16-hex long key ID
+        matches = [fpr for fpr in available if fpr.endswith(key_id)]
+        if not matches:
+            raise Failure(
+                "requested signing key ID %s is not present in %s"
+                % (key_id, gpg_home)
+            )
+        if len(matches) > 1:
+            raise Failure(
+                "requested signing key ID %s is ambiguous in %s" % (key_id, gpg_home)
+            )
+
+    if os.path.realpath(manifest) == os.path.realpath(signature):
+        raise UsageError("signature path must differ from the manifest path")
+    if os.path.lexists(signature) and not overwrite:
+        raise UsageError(
+            "refusing to overwrite existing signature %s (use --overwrite)"
+            % signature
+        )
+
+    argv = gpg_base(gpg_home) + [
+        "--armor",
+        "--detach-sign",
+    ]
+    # Our own existence check already ran above; --yes only mirrors it for gpg.
+    if overwrite:
+        argv.append("--yes")
+    argv += [
+        "--local-user",
+        key_id,
+        "--output",
+        signature,
+        "--",
+        manifest,
+    ]
+    proc = run_gpg(argv, "sign")
+    if proc.returncode != 0:
+        if os.path.lexists(signature) and not overwrite:
+            # gpg may have created a partial file; remove only our own output.
+            try:
+                os.unlink(signature)
+            except OSError:
+                pass
+        raise Failure(
+            "gpg could not sign the manifest: %s"
+            % proc.stderr.decode("utf-8", "replace").strip()
+        )
+    if not os.path.lexists(signature):
+        raise Failure("gpg reported success but wrote no signature")
+    return signature
+
+
+def parse_status(stdout_text):
+    fields = {}
+    status_lines = []
+    for line in stdout_text.splitlines():
+        if not line.startswith("[GNUPG:] "):
+            continue
+        parts = line[len("[GNUPG:] "):].split()
+        if not parts:
+            continue
+        keyword = parts[0]
+        status_lines.append(parts)
+        fields.setdefault(keyword, []).append(parts[1:])
+    return fields, status_lines
+
+
+def verify_signature(gpg_home, keyring, manifest, signature, expected):
+    """Verify a detached signature. Return a result record or raise Failure."""
+    if not os.path.lexists(signature):
+        raise Failure("signature file is missing: %s" % signature)
+    lstat_regular(signature, "signature file")
+    lstat_regular(manifest, "checksum manifest")
+
+    argv = gpg_base(gpg_home) + ["--status-fd", "1"]
+    if keyring is not None:
+        argv += ["--no-default-keyring", "--keyring", os.path.abspath(keyring)]
+    argv += ["--verify", signature, manifest]
+    proc = run_gpg(argv, "verify")
+    fields, _ = parse_status(proc.stdout.decode("utf-8", "replace"))
+
+    signer_uid = ""
+    signing_fpr = ""
+    primary_fpr = ""
+
+    if "BADSIG" in fields:
+        raise Failure("signature is invalid (BADSIG)")
+    if "ERRSIG" in fields:
+        detail = fields["ERRSIG"][0]
+        raise Failure("signature could not be checked (ERRSIG %s)" % " ".join(detail))
+    if "NO_PUBKEY" in fields:
+        raise Failure("public key for the signature is not in the keyring (NO_PUBKEY)")
+    if "REVKEYSIG" in fields:
+        raise Failure("the signing key is revoked (REVKEYSIG)")
+    if "EXPKEYSIG" in fields:
+        raise Failure("the signing key has expired (EXPKEYSIG)")
+    if "EXPSIG" in fields:
+        raise Failure("the signature itself has expired (EXPSIG)")
+    if proc.returncode != 0:
+        raise Failure(
+            "gpg rejected the signature: %s"
+            % proc.stderr.decode("utf-8", "replace").strip()
+        )
+    if "GOODSIG" not in fields or "VALIDSIG" not in fields:
+        raise Failure("gpg did not report a valid signature")
+
+    good = fields["GOODSIG"][0]
+    signer_uid = " ".join(good[1:]) if len(good) > 1 else ""
+    valid = fields["VALIDSIG"][0]
+    if not valid:
+        raise Failure("gpg reported VALIDSIG without a fingerprint")
+    signing_fpr = valid[0].upper()
+    primary_fpr = valid[9].upper() if len(valid) > 9 else signing_fpr
+
+    if expected not in (signing_fpr, primary_fpr):
+        raise Failure(
+            "signature is valid but from an unexpected key: "
+            "signing=%s primary=%s expected=%s"
+            % (signing_fpr, primary_fpr, expected)
+        )
+
+    return {
+        "signer_uid": signer_uid,
+        "signing_fpr": signing_fpr,
+        "primary_fpr": primary_fpr,
+        "matched": "primary" if expected == primary_fpr else "signing subkey",
+    }
+
+
+# --------------------------------------------------------------------------
+# Manifest parsing
+# --------------------------------------------------------------------------
+
+
+def read_manifest(path, exclude_names):
+    lstat_regular(path, "checksum manifest")
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        raise Failure("cannot read manifest: %s" % exc.strerror)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Failure("checksum manifest is not valid UTF-8")
+    if "\x00" in text:
+        raise Failure("checksum manifest contains a NUL byte")
+    if "\r" in text:
+        raise Failure("checksum manifest contains a carriage return")
+
+    entries = []
+    seen = {}
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line == "":
+            continue
+        if line.startswith("\\"):
+            raise Failure(
+                "line %d uses sha256sum escaping, which is not supported" % number
+            )
+        match = MANIFEST_LINE_RE.match(line)
+        if not match:
+            raise Failure(
+                "line %d is not a '<sha256>  <filename>' line: %r" % (number, line)
+            )
+        digest, name = match.group(1), match.group(2)
+        if not HASH_RE.match(digest):
+            raise Failure("line %d has a malformed SHA-256 value" % number)
+        try:
+            check_artifact_name(name)
+        except UsageError as exc:
+            # A signed manifest is verification input, not a usage mistake.
+            raise Failure("line %d: %s" % (number, exc))
+        if name in exclude_names:
+            raise Failure(
+                "line %d lists the manifest or signature itself: %r"
+                % (number, name)
+            )
+        if name in seen:
+            raise Failure("line %d duplicates the entry for %r" % (number, name))
+        seen[name] = digest
+        entries.append((digest, name))
+
+    if not entries:
+        raise Failure("checksum manifest is empty")
+    return entries
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+
+def cmd_create_manifest(args):
+    directory = os.path.abspath(args.directory)
+    if not os.path.isdir(directory):
+        raise UsageError("artifact directory does not exist: %s" % directory)
+
+    output = os.path.abspath(args.output)
+    if os.path.dirname(output) != directory:
+        raise UsageError(
+            "manifest must be written inside the artifact directory (%s)" % directory
+        )
+    if os.path.lexists(output) and not args.overwrite:
+        raise UsageError(
+            "refusing to overwrite existing file %s (use --overwrite)" % output
+        )
+
+    exclude = {os.path.basename(output)}
+    signature_name = os.path.basename(output) + SIGNATURE_SUFFIX
+    exclude.add(signature_name)
+
+    if args.artifact:
+        names = []
+        for raw in args.artifact:
+            name = check_artifact_name(raw)
+            if name in names:
+                raise UsageError("duplicate artifact name on the command line: %r" % name)
+            names.append(name)
+        names.sort()
+    else:
+        names = unique_regular_files(directory, exclude)
+
+    if not names:
+        raise UsageError("no artifacts selected in %s" % directory)
+
+    for name in names:
+        path = os.path.join(directory, name)
+        if not is_within(path, directory):
+            raise Failure("artifact escapes the artifact directory: %r" % name)
+        lstat_regular(path, "artifact")
+
+    lines = []
+    for name in names:
+        digest = sha256_file(os.path.join(directory, name))
+        lines.append("%s  %s\n" % (digest, name))
+
+    data = "".join(lines).encode("ascii")
+    write_atomically(output, data, args.overwrite)
+    info("manifest: %s" % output)
+    for digest, name in ((line.split("  ")[0], line.split("  ", 1)[1].strip())
+                         for line in lines):
+        info("  %s  %s" % (digest, name))
+    info("RESULT: PASS (%d artifact%s)" % (len(lines), "" if len(lines) == 1 else "s"))
+    return 0
+
+
+def cmd_sign_manifest(args):
+    manifest = os.path.abspath(args.manifest)
+    signature = os.path.abspath(args.signature)
+    gpg_home = os.path.abspath(args.gpg_home)
+    if not os.path.isdir(gpg_home):
+        raise UsageError("GnuPG home does not exist: %s" % gpg_home)
+
+    lstat_regular(manifest, "checksum manifest")
+    key_id = require_fingerprint(args.signing_key, "--signing-key")
+
+    sign_with_key(gpg_home, key_id, manifest, signature, args.overwrite)
+
+    # Self-check: the new signature must verify against the same keyring.
+    try:
+        result = verify_signature(
+            gpg_home, None, manifest, signature, key_id
+        )
+    except Failure as exc:
+        raise Failure("self-check after signing failed: %s" % exc)
+
+    info("signature: %s" % signature)
+    info("SIGNER: %s" % result["signer_uid"])
+    info("SIGNER_FPR: %s" % result["primary_fpr"])
+    info("SIGNING_FPR: %s" % result["signing_fpr"])
+    info("RESULT: PASS (signature verified by self-check)")
+    return 0
+
+
+def cmd_verify_release(args):
+    directory = os.path.abspath(args.directory)
+    if not os.path.isdir(directory):
+        raise UsageError("artifact directory does not exist: %s" % directory)
+
+    manifest = os.path.abspath(args.manifest)
+    signature = os.path.abspath(args.signature)
+    expected = require_fingerprint(args.expected_fingerprint, "--expected-fingerprint")
+
+    if os.path.dirname(manifest) != directory:
+        raise UsageError("manifest must be inside the artifact directory")
+    if os.path.dirname(signature) != directory:
+        raise UsageError("signature must be inside the artifact directory")
+
+    keyring = os.path.abspath(args.keyring) if args.keyring else None
+    if keyring is not None and not os.path.isfile(keyring):
+        raise UsageError("public keyring file does not exist: %s" % keyring)
+
+    signature_ok = False
+    checksums_ok = False
+    temp_home = None
+    try:
+        if args.public_key:
+            if keyring is not None:
+                raise UsageError("use either --keyring or --public-key, not both")
+            keyring = os.path.abspath(args.public_key)
+            if not os.path.isfile(keyring):
+                raise UsageError("public key file does not exist: %s" % keyring)
+            temp_home = tempfile.mkdtemp(prefix="nexus-release-verify-")
+            os.chmod(temp_home, 0o700)
+            proc = run_gpg(
+                gpg_base(temp_home) + ["--import", keyring], "import"
+            )
+            if proc.returncode != 0:
+                raise UsageError(
+                    "cannot import the supplied public key: %s"
+                    % proc.stderr.decode("utf-8", "replace").strip()
+                )
+            verify_home, keyring_arg = temp_home, None
+        elif keyring is not None:
+            temp_home = tempfile.mkdtemp(prefix="nexus-release-verify-")
+            os.chmod(temp_home, 0o700)
+            verify_home, keyring_arg = temp_home, keyring
+        elif args.gpg_home:
+            verify_home = os.path.abspath(args.gpg_home)
+            keyring_arg = None
+            if not os.path.isdir(verify_home):
+                raise UsageError("GnuPG home does not exist: %s" % verify_home)
+        else:
+            raise UsageError(
+                "supply the public key with --keyring, --public-key or --gpg-home"
+            )
+
+        # Step 1: signature. Verified before any checksum is trusted.
+        try:
+            result = verify_signature(
+                verify_home, keyring_arg, manifest, signature, expected
+            )
+        except Failure as exc:
+            info("SIGNATURE: FAILED (%s)" % exc)
+            info("CHECKSUMS: NOT CHECKED (signature failed)")
+            info("RESULT: FAIL")
+            return EXIT_FAIL
+
+        signature_ok = True
+        info("SIGNER: %s" % (result["signer_uid"] or "(no user ID)"))
+        info("SIGNER_FPR: %s" % result["primary_fpr"])
+        info("SIGNING_FPR: %s" % result["signing_fpr"])
+        info("EXPECTED_FPR: %s (%s)" % (expected, result["matched"]))
+        info("SIGNATURE: VALID")
+
+        # Step 2: checksums.
+        exclude = {os.path.basename(manifest), os.path.basename(signature)}
+        try:
+            entries = read_manifest(manifest, exclude)
+        except Failure as exc:
+            info("CHECKSUMS: FAILED (%s)" % exc)
+            info("RESULT: FAIL")
+            return EXIT_FAIL
+
+        expected_names = None
+        if args.artifact:
+            expected_names = []
+            for raw in args.artifact:
+                name = check_artifact_name(raw)
+                if name in expected_names:
+                    raise UsageError(
+                        "duplicate --artifact value: %r" % name
+                    )
+                expected_names.append(name)
+            expected_names.sort()
+
+        listed = {name for _, name in entries}
+        if expected_names is not None:
+            missing = [name for name in expected_names if name not in listed]
+            if missing:
+                raise Failure(
+                    "manifest has no entry for: %s" % ", ".join(missing)
+                )
+            extra = sorted(listed - set(expected_names))
+            if extra:
+                raise Failure(
+                    "manifest lists unexpected artifacts: %s" % ", ".join(extra)
+                )
+
+        for digest, name in entries:
+            path = os.path.join(directory, name)
+            if not is_within(path, directory):
+                raise Failure("manifest entry escapes the artifact directory: %r" % name)
+            lstat_regular(path, "artifact")
+            if os.path.dirname(os.path.realpath(path)) != os.path.realpath(directory):
+                raise Failure("artifact is linked outside the directory: %r" % name)
+            actual = sha256_file(path)
+            if actual != digest:
+                raise Failure(
+                    "checksum mismatch for %r: manifest=%s actual=%s"
+                    % (name, digest, actual)
+                )
+
+        checksums_ok = True
+        info(
+            "CHECKSUMS: VALID (%d artifact%s)"
+            % (len(entries), "" if len(entries) == 1 else "s")
+        )
+        info("RESULT: PASS")
+        return 0
+
+    except Failure as exc:
+        if signature_ok:
+            info("CHECKSUMS: FAILED (%s)" % exc)
+        else:
+            info("SIGNATURE: FAILED (%s)" % exc)
+            info("CHECKSUMS: NOT CHECKED")
+        info("RESULT: FAIL")
+        return EXIT_FAIL
+    finally:
+        if temp_home is not None:
+            shutil.rmtree(temp_home, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# Entry point
+# --------------------------------------------------------------------------
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="nexus-release",
+        description=(
+            "Create and verify NEXUS release checksum manifests and detached "
+            "OpenPGP signatures. Fails closed."
+        ),
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    create = sub.add_parser(
+        "create-manifest", help="write a deterministic SHA-256 manifest"
+    )
+    create.add_argument("--directory", required=True, help="artifact directory")
+    create.add_argument(
+        "--output",
+        default=None,
+        help="manifest path inside the artifact directory (default: %s)"
+        % MANIFEST_BASENAME,
+    )
+    create.add_argument(
+        "--artifact",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help="artifact name inside the directory; repeatable (default: all)",
+    )
+    create.add_argument(
+        "--overwrite", action="store_true", help="replace an existing manifest"
+    )
+    create.set_defaults(func=cmd_create_manifest)
+
+    sign = sub.add_parser(
+        "sign-manifest", help="create a detached OpenPGP signature"
+    )
+    sign.add_argument("--manifest", required=True)
+    sign.add_argument(
+        "--signature", default=None, help="output path (default: <manifest>.asc)"
+    )
+    sign.add_argument("--signing-key", required=True, metavar="FINGERPRINT")
+    sign.add_argument("--gpg-home", required=True, help="isolated GnuPG home")
+    sign.add_argument(
+        "--overwrite", action="store_true", help="replace an existing signature"
+    )
+    sign.set_defaults(func=cmd_sign_manifest)
+
+    verify = sub.add_parser(
+        "verify-release", help="verify the signature, then the checksums"
+    )
+    verify.add_argument("--directory", required=True)
+    verify.add_argument("--manifest", required=True)
+    verify.add_argument("--signature", required=True)
+    verify.add_argument("--expected-fingerprint", required=True, metavar="FPR")
+    verify.add_argument("--keyring", help="binary OpenPGP keyring file")
+    verify.add_argument("--public-key", help="armored or binary public key file")
+    verify.add_argument("--gpg-home", help="isolated GnuPG home with the key")
+    verify.add_argument(
+        "--artifact",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help="expected artifact; repeatable (default: every non-hidden file)",
+    )
+    verify.set_defaults(func=cmd_verify_release)
+    return parser
+
+
+def main(argv):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "create-manifest" and args.output is None:
+        args.output = os.path.join(args.directory, MANIFEST_BASENAME)
+    if args.command == "sign-manifest" and args.signature is None:
+        args.signature = args.manifest + SIGNATURE_SUFFIX
+
+    try:
+        return args.func(args)
+    except UsageError as exc:
+        err(str(exc))
+        return EXIT_ERROR
+    except Failure as exc:
+        err(str(exc))
+        info("RESULT: FAIL")
+        return EXIT_FAIL
+    except BrokenPipeError:
+        return EXIT_FAIL
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>NEXUS</title>
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f6fb3"/>
+      <stop offset="1" stop-color="#16324f"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded plate, readable on light and dark backgrounds. -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#plate)"/>
+  <!-- Application window: title bar plus content area. -->
+  <rect x="26" y="30" width="76" height="68" rx="10" fill="none" stroke="#f7fafc" stroke-width="9"/>
+  <line x1="30" y1="49" x2="98" y2="49" stroke="#f7fafc" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="40" cy="39.5" r="4" fill="#f7fafc"/>
+  <circle cx="54" cy="39.5" r="4" fill="#f7fafc"/>
+  <!-- One loaded pane: the web app inside the shared shell. -->
+  <rect x="51" y="62" width="26" height="20" rx="5" fill="#f7fafc"/>
+</svg>

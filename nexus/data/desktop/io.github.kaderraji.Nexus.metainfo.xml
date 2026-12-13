@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kaderraji.Nexus</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>NEXUS</name>
+  <summary>Host independent web apps in isolated windows</summary>
+  <description>
+    <p>
+      NEXUS installs web applications by URL and gives each one its own window,
+      its own storage and its own lifecycle. Applications do not share cookies,
+      local storage or cache, and each one can be opened, reloaded or recovered
+      on its own.
+    </p>
+    <p>
+      Web applications run in the embedded WebKitGTK 6 engine by default. An
+      application can instead run in an installed Chrome or Brave window with a
+      dedicated profile.
+    </p>
+    <p>
+      NEXUS keeps its state in a local SQLite database under the user's data
+      directory. It has no accounts, no sync and no network service of its own.
+    </p>
+  </description>
+  <developer id="io.github.kaderraji">
+    <name>kaderraji</name>
+  </developer>
+  <url type="homepage">https://github.com/Kaderraji/NEXUS</url>
+  <launchable type="desktop-id">io.github.kaderraji.Nexus.desktop</launchable>
+  <provides>
+    <binary>nexus</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>Network</category>
+  </categories>
+  <keywords>
+    <keyword>web app</keyword>
+    <keyword>pwa</keyword>
+    <keyword>browser</keyword>
+  </keywords>
+  <releases>
+    <release version="0.1.0" date="2026-12-12">
+      <description>
+        <p>First development snapshot: WebKitGTK and Chromium runtimes.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

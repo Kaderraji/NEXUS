@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=NEXUS
+GenericName=Web App Manager
+Comment=Host independent web apps in isolated windows
+Exec=nexus
+Icon=io.github.kaderraji.Nexus
+Terminal=false
+Categories=Utility;
+StartupNotify=true
