@@ -778,3 +778,188 @@ fn a_profile_cannot_be_owned_by_two_applications() {
     AppRepository::new(&connection).insert(&third).unwrap();
     assert_eq!(AppRepository::new(&connection).list().unwrap().len(), 2);
 }
+
+// --- schema downgrade protection (M10.1) ------------------------------------
+//
+// A newer build may have written a schema this build does not know. The check
+// must refuse it before anything writes, and it must leave the file unchanged.
+
+/// A private directory under the system temp root: these tests need a real file
+/// because the guarantee is about the bytes on disk.
+fn downgrade_root(label: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("nexus-m101-{label}-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// Writes a database the way another NEXUS build would have left it: one table
+/// with one row, stamped with a schema version this build may not support.
+fn database_stamped(path: &std::path::Path, version: i64) {
+    let connection = Connection::open(path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE future_data (id INTEGER PRIMARY KEY, note TEXT NOT NULL);",
+        )
+        .unwrap();
+    connection
+        .execute("INSERT INTO future_data (note) VALUES ('from a newer build')", [])
+        .unwrap();
+    connection.pragma_update(None, "user_version", version).unwrap();
+}
+
+#[test]
+fn the_supported_schema_version_follows_the_migration_list() {
+    assert_eq!(database::SUPPORTED_SCHEMA_VERSION, 3);
+}
+
+#[test]
+fn a_fresh_database_has_version_zero_and_migrates_to_the_supported_version() {
+    let path = downgrade_root("fresh").join("nexus.db");
+    let mut connection = database::open(&path).unwrap();
+    assert_eq!(database::verify_supported(&connection).unwrap(), 0);
+    assert_eq!(
+        database::run_migrations(&mut connection).unwrap(),
+        database::SUPPORTED_SCHEMA_VERSION
+    );
+    assert_eq!(connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 3);
+}
+
+#[test]
+fn a_database_at_the_supported_version_is_accepted_unchanged() {
+    let path = downgrade_root("current").join("nexus.db");
+    let mut connection = database::open(&path).unwrap();
+    database::run_migrations(&mut connection).unwrap();
+    drop(connection);
+
+    let mut reopened = database::open(&path).unwrap();
+    assert_eq!(database::verify_supported(&reopened).unwrap(), 3);
+    assert_eq!(database::run_migrations(&mut reopened).unwrap(), 3);
+}
+
+#[test]
+fn an_older_supported_schema_migrates_normally_from_disk() {
+    let path = downgrade_root("older").join("nexus.db");
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(include_str!("../data/migrations/001_initial.sql"))
+        .unwrap();
+    connection.pragma_update(None, "user_version", 1).unwrap();
+    drop(connection);
+
+    let mut connection = database::open(&path).unwrap();
+    assert_eq!(database::run_migrations(&mut connection).unwrap(), 3);
+}
+
+fn assert_too_new<T: std::fmt::Debug>(result: Result<T, nexus::error::NexusError>, found: i64) {
+    match result {
+        Err(nexus::error::NexusError::SchemaTooNew { found: got, supported }) => {
+            assert_eq!(got, found);
+            assert_eq!(supported, 3);
+        }
+        other => panic!("expected SchemaTooNew, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_newer_schema_is_refused_before_any_migration() {
+    let path = downgrade_root("newer").join("nexus.db");
+    database_stamped(&path, 4);
+    assert_too_new(database::open(&path).map(|_| ()), 4);
+
+    // The runner refuses too, even on a connection opened without the guard.
+    let mut raw = Connection::open(&path).unwrap();
+    assert_too_new(database::run_migrations(&mut raw), 4);
+    let version: i64 = raw
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
+}
+
+#[test]
+fn a_newer_schema_is_left_byte_for_byte_unchanged() {
+    let root = downgrade_root("bytes");
+    let path = root.join("nexus.db");
+    database_stamped(&path, 4);
+    let before = std::fs::read(&path).unwrap();
+
+    assert!(database::open(&path).is_err());
+    // A refused database must not leave journal or WAL files either.
+    assert!(!root.join("nexus.db-wal").exists(), "no WAL file may be created");
+    assert!(!root.join("nexus.db-shm").exists(), "no shm file may be created");
+
+    let after = std::fs::read(&path).unwrap();
+    assert_eq!(before, after, "the refused database must not change");
+}
+
+#[test]
+fn a_refused_newer_schema_records_no_version_or_tables() {
+    let path = downgrade_root("writes").join("nexus.db");
+    database_stamped(&path, 4);
+    assert!(database::open(&path).is_err());
+
+    let connection = Connection::open(&path).unwrap();
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 4, "the version must not be rewritten");
+    let rows: i64 = connection
+        .query_row("SELECT COUNT(*) FROM future_data", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "existing rows must survive");
+    let lifecycle_tables: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN
+             ('applications', 'profiles', 'app_preferences', 'lifecycle_events')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(lifecycle_tables, 0, "no migration may create tables");
+}
+
+#[test]
+fn an_unreadable_schema_version_is_reported_explicitly() {
+    let path = downgrade_root("corrupt").join("nexus.db");
+    std::fs::write(&path, b"this file is not an SQLite database").unwrap();
+
+    match database::open(&path) {
+        Err(nexus::error::NexusError::SchemaUnreadable { reason }) => {
+            assert!(!reason.is_empty(), "the reason must be reported");
+        }
+        other => panic!("expected SchemaUnreadable, got {:?}", other.err()),
+    }
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"this file is not an SQLite database",
+        "a corrupt file must not be modified"
+    );
+}
+
+#[test]
+fn a_negative_schema_version_is_refused_as_unreadable() {
+    let path = downgrade_root("negative").join("nexus.db");
+    database_stamped(&path, -1);
+    assert!(matches!(
+        database::open(&path),
+        Err(nexus::error::NexusError::SchemaUnreadable { .. })
+    ));
+}
+
+#[test]
+fn a_supported_database_replaced_after_a_refusal_opens_normally() {
+    let root = downgrade_root("replace");
+    let path = root.join("nexus.db");
+    database_stamped(&path, 4);
+    assert!(database::open(&path).is_err());
+
+    // The user restores a database from a build this one understands.
+    let good = root.join("good.db");
+    let mut connection = database::open(&good).unwrap();
+    database::run_migrations(&mut connection).unwrap();
+    drop(connection);
+    std::fs::rename(&good, &path).unwrap();
+
+    let mut connection = database::open(&path).unwrap();
+    assert_eq!(database::verify_supported(&connection).unwrap(), 3);
+    assert_eq!(database::run_migrations(&mut connection).unwrap(), 3);
+}
