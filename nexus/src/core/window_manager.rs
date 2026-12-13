@@ -54,7 +54,14 @@ impl WindowManager {
     }
 
     pub fn close_all(&self) {
-        for (_, window) in self.windows.borrow_mut().drain() {
+        // The close-request handler above removes the window from this same
+        // map. Drain the map into an owned list and release the borrow first,
+        // so that handler never runs while the map is mutably borrowed.
+        let windows: Vec<adw::ApplicationWindow> = {
+            let mut map = self.windows.borrow_mut();
+            map.drain().map(|(_, window)| window).collect()
+        };
+        for window in windows {
             window.close();
         }
     }

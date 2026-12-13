@@ -87,6 +87,15 @@ impl Paths {
         self.data_dir.join("downloads")
     }
 
+    /// Downloads of one application.
+    ///
+    /// The component is the stable internal application id, never a display
+    /// name, URL or server-provided value. Keeping the rule here means the
+    /// download capability itself never builds a path from an identifier.
+    pub fn app_downloads_dir(&self, app_id: uuid::Uuid) -> PathBuf {
+        self.downloads_dir().join(app_id.to_string())
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
     }

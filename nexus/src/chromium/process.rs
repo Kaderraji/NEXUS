@@ -117,7 +117,10 @@ pub fn start_ticks(pid: u32) -> Option<u64> {
 }
 
 /// The single-letter `/proc/<pid>/stat` state (`R`, `S`, `Z`, …).
-fn state(pid: u32) -> Option<char> {
+///
+/// A zombie (`Z`) still has a PID and a start time but owns nothing: it is an
+/// exited process waiting to be reaped, and any lock it left behind is stale.
+pub fn state(pid: u32) -> Option<char> {
     let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let close = stat.iter().rposition(|byte| *byte == b')')?;
     let rest = std::str::from_utf8(stat.get(close + 1..)?).ok()?;
@@ -139,10 +142,24 @@ pub fn read(pid: u32) -> Option<Process> {
 }
 
 /// Every process NEXUS can read. Unreadable entries are skipped silently.
+///
+/// This is the best-effort view used for display and diagnostics. Ownership
+/// decisions use [`enumerate_checked`], which distinguishes \"the directory could
+/// not be read\" (incomplete inspection) from \"an entry vanished while it was
+/// being read\" (normal, and not evidence about this application).
 pub fn enumerate() -> Vec<Process> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
+    enumerate_checked().unwrap_or_default()
+}
+
+/// Every readable process, or an error when `/proc` itself cannot be listed.
+///
+/// A failed listing is the only enumeration failure that matters to ownership:
+/// it means NEXUS cannot claim to have inspected the host at all. Individual
+/// entries that cannot be read (another user's process, a kernel thread, a
+/// process exiting mid-walk) are skipped, exactly as before; they cannot carry a
+/// readable profile marker either, so they are never candidates for anything.
+pub fn enumerate_checked() -> std::io::Result<Vec<Process>> {
+    let entries = std::fs::read_dir("/proc")?;
     let mut processes = Vec::new();
     for entry in entries.flatten() {
         let Some(pid) = entry
@@ -156,20 +173,64 @@ pub fn enumerate() -> Vec<Process> {
             processes.push(process);
         }
     }
-    processes
+    Ok(processes)
 }
 
-/// True only if `pid` still belongs to the process that was identified.
+/// What a liveness check could establish about an identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liveness {
+    /// The PID still names the same process instance and it is not a zombie.
+    Alive,
+    /// The PID is gone, belongs to a different instance, or is a zombie.
+    Dead,
+    /// `/proc` could not be read well enough to decide. Never treated as death.
+    Unknown,
+}
+
+/// Classifies an identity as alive, dead, or unknown.
+///
+/// The three-way result is what keeps a transient `/proc` read failure from
+/// being recorded as a crash (M3 audit F3). `start_ticks` returns `None` both for
+/// an absent PID and for an unreadable `stat`, so the directory entry decides
+/// between the two: absent means the process is gone, present-but-unreadable
+/// means NEXUS does not know.
 ///
 /// A recycled PID has a different start time, so a runtime NEXUS lost track of
 /// can never be re-adopted by accident. A zombie is not alive: a browser NEXUS
 /// launched stays a zombie in `/proc` until it is reaped, and treating that as a
 /// running browser would hide the crash it represents.
-pub fn is_alive(identity: &ProcessIdentity) -> bool {
-    if start_ticks(identity.pid) != Some(identity.start_ticks) {
-        return false;
+pub fn liveness(identity: &ProcessIdentity) -> Liveness {
+    match start_ticks(identity.pid) {
+        Some(ticks) if ticks != identity.start_ticks => Liveness::Dead,
+        Some(_) => match state(identity.pid) {
+            Some('Z') | Some('X') | Some('x') => Liveness::Dead,
+            Some(_) => Liveness::Alive,
+            None => Liveness::Unknown,
+        },
+        None => {
+            if pid_exists(identity.pid) {
+                Liveness::Unknown
+            } else {
+                Liveness::Dead
+            }
+        }
     }
-    !matches!(state(identity.pid), Some('Z') | Some('X') | Some('x'))
+}
+
+/// True only if `pid` still belongs to the process that was identified.
+///
+/// Kept for callers that only need the boolean; a caller that must distinguish
+/// unreadable evidence from a dead process uses [`liveness`].
+pub fn is_alive(identity: &ProcessIdentity) -> bool {
+    liveness(identity) == Liveness::Alive
+}
+
+/// True when `/proc/<pid>` exists, whether or not it can be read.
+pub fn pid_exists(pid: u32) -> bool {
+    match std::fs::metadata(format!("/proc/{pid}")) {
+        Ok(_) => true,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// True when the command line's profile marker is exactly `dir`.
@@ -376,6 +437,17 @@ mod tests {
             start_ticks: me.identity.start_ticks + 1,
         };
         assert!(!is_alive(&recycled));
+        assert_eq!(liveness(&recycled), Liveness::Dead);
+        assert_eq!(liveness(&me.identity), Liveness::Alive);
+    }
+
+    #[test]
+    fn an_absent_pid_is_verified_dead_but_a_listing_failure_is_not_death() {
+        // No such process: absence, not uncertainty.
+        assert_eq!(liveness(&ProcessIdentity { pid: 0, start_ticks: 1 }), Liveness::Dead);
+        // A complete enumeration is the only claim of completeness the probe
+        // may make; the synthetic view is not used for it.
+        assert!(enumerate_checked().is_ok());
     }
 
     #[test]

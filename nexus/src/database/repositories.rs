@@ -109,6 +109,24 @@ impl<'a> AppRepository<'a> {
         )?;
         Ok(())
     }
+
+    /// Fails unless exactly `expected` application rows carry `id`.
+    ///
+    /// `touch` ignores its affected-row count, so an `UPDATE` against a deleted
+    /// row succeeds with zero rows. Inside the writer's `BEGIN IMMEDIATE`
+    /// transaction this is a belt-and-braces check, but it is what makes the
+    /// `NotFound` guarantee explicit rather than incidental.
+    pub fn require_rowcount(&self, id: Uuid, expected: usize) -> Result<()> {
+        let found: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM applications WHERE id = ?1",
+            params![id.to_string()],
+            |row| row.get(0),
+        )?;
+        if found != expected as i64 {
+            return Err(NexusError::NotFound(format!("application {id}")));
+        }
+        Ok(())
+    }
 }
 
 pub struct ProfileRepository<'a> {

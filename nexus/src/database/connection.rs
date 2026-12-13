@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
+use crate::database::migrations;
 use crate::error::Result;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -18,6 +19,10 @@ pub fn open(path: &Path) -> Result<Connection> {
         fs::create_dir_all(parent)?;
     }
     let connection = Connection::open(path)?;
+    // Fail closed before the first statement that can change the file. WAL mode
+    // is persistent once set, so switching it on a database from a newer build
+    // would already modify that database. Reading `user_version` does not.
+    migrations::verify_supported(&connection)?;
     configure(&connection, true)?;
     Ok(connection)
 }

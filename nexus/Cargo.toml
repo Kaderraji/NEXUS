@@ -8,9 +8,11 @@ description = "Native Linux application manager for independent web applications
 license = "MIT"
 
 [dependencies]
-# GTK version features are required: webkit/adw interfaces build on v4_18.
-gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
-adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+# GTK and libadwaita feature floors are the lowest that compile this source.
+# Ubuntu 24.04 LTS (Noble) ships GTK 4.14 and libadwaita 1.5, so the build must
+# not request newer APIs; raising these features excludes Noble (M10.1).
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 # Used directly for `ExitCode` and `Propagation`; already a transitive dependency
 # of gtk4, declared explicitly because this crate names its types.
 glib = "0.22"
@@ -54,8 +56,8 @@ harness = false
 [dev-dependencies]
 # GHK integration tests drive real windows and real WebViews, so they name the
 # same bindings the crate uses. Versions must match the normal dependencies.
-gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
-adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 glib = "0.22"
 webkit6 = { version = "0.6", features = ["v2_42"] }
 

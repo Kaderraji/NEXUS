@@ -150,7 +150,10 @@ pub fn confirm_delete(
         if response != "delete" {
             return;
         }
-        match context.registry.borrow_mut().delete_app(app_id) {
+        // The refresh below re-reads the registry through the dashboard, so
+        // the mutable borrow must end before it. Bind the result first.
+        let result = context.registry.borrow_mut().delete_app(app_id);
+        match result {
             Ok(true) => {
                 tracing::info!(%app_id, "application deleted");
                 context.refresh_dashboard();

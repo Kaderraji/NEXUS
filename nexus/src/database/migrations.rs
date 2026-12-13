@@ -42,9 +42,59 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+/// Highest schema version this build knows how to write.
+///
+/// Derived from the migration list, so appending a migration raises the floor
+/// and no second constant can drift from it.
+pub const SUPPORTED_SCHEMA_VERSION: i64 = highest_version();
+
+const fn highest_version() -> i64 {
+    let mut highest = 0;
+    let mut index = 0;
+    while index < MIGRATIONS.len() {
+        if MIGRATIONS[index].version > highest {
+            highest = MIGRATIONS[index].version;
+        }
+        index += 1;
+    }
+    highest
+}
+
+/// Reads `PRAGMA user_version` and refuses a database from a newer build.
+///
+/// The check runs before anything can write: no migration, no journal-mode
+/// change, no lifecycle row. Reading the version does not modify the file, so a
+/// refused database stays exactly as it was. A value this build cannot read or
+/// interpret is refused too, instead of being migrated on a guess.
+pub fn verify_supported(connection: &Connection) -> Result<i64> {
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|error| NexusError::SchemaUnreadable {
+            reason: error.to_string(),
+        })?;
+
+    if version < 0 {
+        return Err(NexusError::SchemaUnreadable {
+            reason: format!("schema version {version} is negative"),
+        });
+    }
+
+    if version > SUPPORTED_SCHEMA_VERSION {
+        return Err(NexusError::SchemaTooNew {
+            found: version,
+            supported: SUPPORTED_SCHEMA_VERSION,
+        });
+    }
+
+    Ok(version)
+}
+
 /// Applies pending migrations and returns the resulting schema version.
+///
+/// Refuses a newer schema first, so this function is safe even on a connection
+/// that was not opened through [`crate::database::connection::open`].
 pub fn run(connection: &mut Connection) -> Result<i64> {
-    let mut version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let mut version = verify_supported(connection)?;
 
     for migration in MIGRATIONS {
         if migration.version <= version {
