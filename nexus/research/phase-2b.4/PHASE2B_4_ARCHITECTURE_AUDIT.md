@@ -895,11 +895,12 @@ themselves.
 
 | Current `S` | Probe `P` | Recorded states | Action |
 |---|---|---|---|
-| `Installed`, `Unloaded`, `Error` | any | `Launching` | `Spawn` |
+| `Installed`, `Unloaded`, `Error` | `NoRuntime`, `Gone { .. }` | `Launching` | `Spawn` |
+| `Installed`, `Unloaded`, `Error` | `LiveWindowless` | none | `RefuseWindowless`: `Intent::Track`, token allocated on acceptance; never duplicate or terminate |
 | `Crashed` | any | `Recovering` | `Spawn` or `Adopt` |
 | `Launching`, `Recovering` (stale) | `NoRuntime` | `Error` ("launch never completed") | `Refused` |
 | `Launching`, `Recovering` (stale) | `LiveWindow` | `Active` | `Adopt` |
-| `Launching`, `Recovering` (stale) | `LiveWindowless` | `Idle` | `RefuseWindowless` |
+| `Launching`, `Recovering` (stale) | `LiveWindowless` | none — `Idle` is not an edge from either state (§4.1) | `RefuseWindowless`: `Intent::Track`, token allocated on acceptance |
 | `Active` | `LiveWindow` | none | `Adopt` (token minted) |
 | `Active` | `LiveWindowless` | `Idle` | `RefuseWindowless` |
 | `Active` | `NoRuntime`, `Gone{clean: Some(true)}` | `Unloading`, `Unloaded` | `Spawn` |
@@ -919,6 +920,24 @@ themselves.
 > `Active + LiveWindow` row is superseded: the pure decision returns
 > `Intent::Track`, and the coordinator allocates the token only after accepting
 > it. The row still adopts and still records nothing.
+>
+> **Amended by M1.2 (§8.13.11, §M1.2-A).** Three changes reconcile this table
+> with the frozen machine in §4.1 and with the M1 coordinator:
+>
+> 1. The `Installed`/`Unloaded`/`Error` spawn row was `any` probe. It is split:
+>    `NoRuntime`/`Gone { .. }` still spawn, and `LiveWindowless` now records
+>    nothing and tracks the verified running runtime instead of recording a
+>    second `Launching` for a launch that will not happen.
+> 2. The stale `Launching`/`Recovering` + `LiveWindowless` row is corrected from
+>    `Idle` to `none`. `Launching → Idle` and `Recovering → Idle` are not legal
+>    edges (`lifecycle.rs:92-107`); recording `Idle` would require a lifecycle
+>    change that this amendment does not authorize. The row stays
+>    `Launching`/`Recovering` until a window is attributed (`→ Active`) or the
+>    runtime ends (`→ Error`), and startup reconciliation re-evaluates it.
+> 3. Both rows are Chromium-only in practice. A conforming WebKit adapter never
+>    produces `LiveWindowless`; if one does, the decision is the
+>    `UNSUPPORTED_EVIDENCE` refusal with no transition, no token and no action
+>    (§8.13.11.6).
 
 **On `observe`** — only the evidence the engine can supply:
 
@@ -967,6 +986,14 @@ impl AppRegistry {
 > two-connection test that proves it. The method is named `commit_plan` in the
 > operative contract (§8.13.2); the `transition_plan` name above is retained as
 > written.
+>
+> **Amended by M1.2 (§8.13.11).** The `-> Result<AppState>` above describes the
+> legacy one-step wrapper (`AppRegistry::transition`, which returns the new
+> state). The operative writer returns a receipt:
+> `commit_plan(&mut self, app_id: Uuid, steps: &[(AppState, Option<&str>)]) -> Result<Committed>`.
+> `Persisted` in the §8.13.2 diagram is that `Committed`. The unit is the plan,
+> not the last state, because a plan with zero steps has no last state yet still
+> has to be proved committed before a token exists (§8.13.11).
 
 Rules the coordinator enforces:
 
@@ -1078,9 +1105,18 @@ The coordinator must never treat "recover" as "restart the process".
 * Change lifecycle semantics to simplify the interface (no new states, no removed edges).
 * Write a lifecycle event for a request that has not been validated, or for an
   observation whose evidence is `None`.
+* Mint a token for a decision whose plan was not durably committed, or accept a
+  receipt that does not describe exactly that plan (§8.13.11).
 
 ### 8.13 Contract clarification — one planner, one writer
 
+> **M1.2 notice.** §8.4's two `LiveWindowless` rows, §8.13.3's `accept`
+> signature and §8.13.6's empty-plan pseudocode were corrected on 2026-12-11,
+> and §8.13.11 was added. The corrections remove the last places where the
+> contract disagreed with the frozen state machine, with the M1 coordinator, or
+> with the APIs that actually exist. Superseded wording is retained in the
+> marked blocks, never deleted. §8.13.1–§8.13.10 otherwise stand as written.
+>
 > **M0-A.1 notice.** On 2026-12-10 (M0-A.1) §8.13.2, §8.13.3, §8.13.4,
 > §8.13.5, §8.13.6, §8.13.7, §8.13.8 and §8.13.9 were revised in place for two
 > defects found in the first clarification, and §8.13.10 was added. Superseded
@@ -1280,10 +1316,35 @@ impl LifecycleCoordinator {
         RuntimeToken { app_id, generation: self.generations }
     }
 
-    /// The only path in the crate that can mint a token.  Total over `Decision`.
-    fn accept(&mut self, app_id: Uuid, decision: Decision) -> Result<Plan> {
-        // Err(InvalidTransition) writes nothing and allocates nothing.
-        let committed = self.registry.commit_plan(app_id, &decision.transitions)?;
+    /// The only path in the crate that can mint a token.  It consumes a receipt
+    /// produced by the writer (`AppRegistry::commit_plan`) and verifies that the
+    /// receipt describes exactly this plan (§8.13.11).  A commit that failed
+    /// returns `Err` and never reaches this function.
+    fn accept(&mut self, committed: Committed, decision: Decision) -> Result<Plan> {
+        // Checked in every build.  A `debug_assert!` disappears in release and
+        // would accept a receipt for a plan that was never committed.
+        let planned: Vec<(AppState, Option<String>)> = decision
+            .transitions
+            .iter()
+            .map(|step| (step.to, step.details.clone()))
+            .collect();
+        if committed.steps() != planned.as_slice() {
+            return Err(NexusError::CommittedDecisionMismatch {
+                app_id: committed.app_id(),
+                reason: "the receipt does not describe the planned transitions",
+            });
+        }
+        // `Spawn` without a recorded `Launching`/`Recovering` row would start a
+        // runtime that no row claims; the table never produces it.
+        if decision.intent == Intent::Spawn && committed.steps().is_empty() {
+            return Err(NexusError::CommittedDecisionMismatch {
+                app_id: committed.app_id(),
+                reason: "a spawn plan must record at least one transition",
+            });
+        }
+
+        let app_id = committed.app_id();
+        let committed = committed.into_states(); // the durable states, in order
 
         // A `Spawn` that also carries a problem would start nothing, so it is a
         // non-tracking refusal and must not mint (§8.13.4).
@@ -1342,6 +1403,23 @@ impl LifecycleCoordinator {
 | `Track`, no problem | committed | `Act { action: Track }` | one |
 | `Track`, problem | committed | `Refused { track: Some }` | one |
 | `Spawn`, problem | committed | `Refused { track: None }` | none (invariant violation, `debug_assert`) |
+
+> **Amended by M1.2 (§8.13.11).** The M0-A.1 form of `accept` above took
+> `(app_id, decision)` and called `commit_plan` itself. That *split* signature is
+> superseded: `accept(committed: Committed, decision: Decision) -> Result<Plan>`
+> is the operative one, because only the writer may produce the receipt. The
+> old signature was retained after the M1 implementation was written, which is
+> why `coordinator.rs` and this block disagreed. Consequences now normative:
+>
+> * a failed commit returns `Err` from `commit_plan`; `accept` is not called and
+>   no generation is consumed;
+> * receipt/decision mismatch returns `Err(CommittedDecisionMismatch { .. })` in
+>   debug and release, **before** any allocation or `current` update;
+> * `Intent::Spawn` with an empty plan is rejected the same way, which closes the
+>   release-mode hole where a `Spawn` could start a runtime with no `Launching`
+>   row written;
+> * the `Spawn, problem → Intent::None` downgrade is unchanged: in release it
+>   fails safe (no spawn, no token).
 
 Consumption side: `observe(token, event)` compares `token` with
 `current[token.app_id]` and drops a mismatch **before** any state read or write
@@ -1425,22 +1503,49 @@ Three additions the clarified contract makes explicit:
 **Strategy.** `commit_plan` takes the write lock *before* it reads:
 
 ```rust
-let tx = self.connection
-    .transaction_with_behavior(TransactionBehavior::Immediate)?;   // lock first
-self.require_app_in(&tx, app_id)?;                                   // NotFound → rollback
-let mut previous = LifecycleRepository::new(&tx).latest_state(app_id)?
-    .unwrap_or(AppState::Installed);                                 // read under the lock
-let mut committed = Vec::with_capacity(steps.len());
-for step in steps {
-    previous.check_transition(step.to)?;                             // Err → rollback
-    LifecycleRepository::new(&tx).insert(&event(previous, step, now))?;
-    previous = step.to;
-    committed.push(step.to);
+pub fn commit_plan(&mut self, app_id: Uuid, steps: &[(AppState, Option<&str>)])
+    -> Result<Committed>
+{
+    // An empty plan is an adoption/track-only decision.  It must perform no
+    // write at all: no event, no `updated_at` touch (§8.13.9.1, §8.13.11.5).
+    if steps.is_empty() {
+        self.require_app(app_id)?;                    // missing → NotFound, no receipt
+        return Ok(Committed::new(app_id, Vec::new())); // writer-minted, allocates nothing
+    }
+
+    let tx = self.connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;   // lock first
+    self.require_app_in(&tx, app_id)?;                                 // NotFound → rollback
+    let mut previous = LifecycleRepository::new(&tx).latest_state(app_id)?
+        .unwrap_or(AppState::Installed);                               // read under the lock
+    let mut committed = Vec::with_capacity(steps.len());
+    for (to, details) in steps {
+        previous.check_transition(*to)?;                               // Err → rollback
+        LifecycleRepository::new(&tx).insert(&event(previous, *to, *details, now))?;
+        previous = *to;
+        committed.push((*to, details.map(str::to_string)));
+    }
+    let touched = AppRepository::new(&tx).touch(app_id, &now)?;        // non-empty plans only
+    AppRepository::new(&tx).require_rowcount(touched, app_id, 1)?;     // deleted → rollback
+    tx.commit()?;
+    Ok(Committed::new(app_id, committed))
 }
-AppRepository::new(&tx).touch(app_id, &now)?;                        // inside, as today
-AppRepository::new(&tx).require_rowcount(app_id, 1)?;                // deleted → rollback
-tx.commit()?;
 ```
+
+> **M1.2 corrections to this sketch.** Two facts about the current tree matter
+> and are normative for M2:
+>
+> 1. `AppRepository::require_rowcount` **does not exist** (`repositories.rs:105`
+>    has `touch`, which discards the affected-row count). The sketch above names
+>    a method M2 must add, or `touch` must return `usize` so the writer can check
+>    it. The check is required because `UPDATE ... WHERE id = ?1` on a deleted
+>    row succeeds with 0 rows; without it a plan could be committed for an
+>    application deleted by a competing writer.
+> 2. The sketch had an unconditional `touch` and used `step.to` although the
+>    signature in §8.5 passes `(AppState, Option<&str>)` tuples. Both are fixed
+>    above. The empty-plan early return is the important one: it is what makes
+>    tracked refusals and adoption decisions genuinely zero-write.
+
 
 Why this and not "move the read inside the transaction":
 
@@ -1802,6 +1907,23 @@ These extend §9.1 and are headless:
    token-bearing plan, that the value strictly increases, that `Nothing`, a
    non-tracking `Refused` and an `Err` consume none, and that after a
    re-allocation the previous token is rejected and the new one accepted.
+7. **Receipt binding, in every build (§8.13.11.2–8.13.11.4).** A receipt whose
+   states, `details` or `app_id` do not describe the presented decision returns
+   `Err` and allocates nothing; `Intent::Spawn` with an empty receipt returns
+   `Err`; the same assertions must hold under `--release`. A receipt is used at
+   most once (not `Clone`, consumed by value).
+8. **Empty plans are zero-write (§8.13.11.5).** `commit_plan(app, &[])` with an
+   existing app returns `Ok`, leaves `history` length and `updated_at`
+   bit-identical, and opens no write transaction; with a missing app it returns
+   `Err(NotFound)` and still writes nothing. `accept` on the empty receipt then
+   allocates exactly one generation for `Intent::Track` and none for
+   `Intent::None`.
+9. **The two disputed presence rows (§8.4, §M1.2-A).** For `Launching`,
+   `Recovering`, `Installed`, `Unloaded` and `Error` with `LiveWindowless`, assert
+   exact transitions, `Intent::Track`, the `WINDOWLESS_RUNTIME` problem, zero
+   generation for the decision, one on acceptance, and a `Refused` plan that
+   carries no start action. For WebKit, assert `UNSUPPORTED_EVIDENCE`,
+   `Intent::None`, no transition and no token. The owning phase is M2.
 
 #### 8.13.10 Token ownership and generation allocation (amends §8.6)
 
@@ -1877,6 +1999,106 @@ they never allocate), §8.13.7 ("a fresh token" = allocated on acceptance),
 and §8.6 (amended) now say the same thing. No operative statement in §8.13 mints
 a token inside `decide`, and none gives the counter to an adapter; the two
 retained M0-A blocks that did are marked superseded.
+
+#### 8.13.11 Commit receipt and empty plans (M1.2)
+
+**Why the seam must be structural.** M1's `coordinator.rs` proves the token is
+allocated only after a commit by requiring a `Committed` value. It then left
+that value constructible from every module in the crate (`pub(crate) fn new`,
+`coordinator.rs:193`) and checked receipt/decision agreement with a
+`debug_assert_eq!` (`coordinator.rs:242-250`). In a release build this is
+accepted:
+
+```rust
+coordinator.accept(Committed::new(app, Vec::new()), spawn_decision)
+// → Plan::Act { transitions: [], action: Action::Spawn { token } }
+```
+
+That starts a runtime with no `Launching` row written. A debug assertion is not
+a contract, and `pub(crate)` is not a boundary. M2 introduces the only
+legitimate producer, so this is the moment to close it.
+
+**8.13.11.1 Receipt ownership.** `Committed` is defined in the module that owns
+the writer (`core/app_registry.rs`, or a `core/commit.rs` used only by it), with
+private fields and a constructor that is **not** `pub` and **not**
+`pub(crate)`. Its only public surface is read-only: `app_id()`, `steps()`,
+`into_states()`. The coordinator may name the type and consume it; no other
+module can build one.
+
+Consequences, both intentional:
+
+* `Committed` is **not** `Clone` and is consumed by `accept`, so one receipt
+  authorises at most one allocation. (M1 derives `Clone`; M2 removes it.)
+* M1's `accept` tests that call `Committed::new` from `coordinator.rs` must move
+  into the writer's module at M2, or use a `#[cfg(test)]` constructor defined
+  there. This is a test-code change owned by M2, not by this amendment.
+
+**8.13.11.2 Binding is to the immutable plan, not to a decision identity.**
+`decide` is a pure free function over `(state, engine, trigger)` and `Decision`
+carries no identity, no app id and no token; it cannot, without breaking
+§8.13.10. So the receipt binds:
+
+* `app_id` — the row it was written for; and
+* the exact ordered sequence of committed `(AppState, Option<String>)` — states
+  **and** `details`, because `details` is persisted with the event.
+
+`accept` compares that sequence with `decision.transitions` structurally, in
+every build. Two decisions with the same transition list are the same plan and
+the same persisted effect, so accepting either is sound; a decision whose states
+or reasons differ cannot match. Matching on `intent` is impossible and
+unnecessary: `intent` never decides a write, and `Spawn` is guarded separately
+(8.13.11.4).
+
+**8.13.11.3 Failure behavior.** `accept` returns `Result<Plan>`. A mismatch, a
+receipt for another application, or a receipt for a plan the writer rejected
+returns a distinguishable error (§`NexusError::CommittedDecisionMismatch`) —
+never a `Plan`, never a panic, never a token, never a `current` update. It must
+be an `if`/`match`, not `debug_assert!`, and the M2 gate includes one
+`--release` execution of the mismatch test.
+
+**8.13.11.4 Ordering and generation rules (normative).**
+
+1. `commit_plan` runs and returns `Ok(receipt)` or `Err`. `Err` means no
+   receipt — the caller cannot reach `accept`.
+2. `accept` first checks the receipt against the decision (8.13.11.2) and then
+   checks `Intent::Spawn` implies at least one committed transition. Any failure
+   returns `Err` before step 3.
+3. Only then does `accept` call `allocate`. `Intent::None` and a `Spawn`
+   downgraded by the `Spawn + problem` invariant allocate nothing.
+4. Exactly one generation per token-bearing accepted plan; strictly increasing;
+   process-local; never persisted; never derived from a clock.
+5. `None`, non-tracking `Refused`, `Err`, and an empty `Nothing` plan consume no
+   generation. A token-bearing plan with zero transitions (`Track`) consumes
+   exactly one: the runtime exists and must be identified.
+6. A replacement token inserted into `current` invalidates the previous one
+   before any observation can use it.
+
+**8.13.11.5 Empty-plan commit semantics (normative).** A plan with zero
+lifecycle steps is what the two disputed presence rows and every adoption
+produce. `commit_plan(app_id, &[])` must:
+
+1. verify that the application row exists;
+2. return a successful receipt for exactly that empty plan;
+3. write no lifecycle event;
+4. not update `updated_at`;
+5. open no write transaction (nothing to serialize and nothing to write);
+6. return `Err(NotFound)` when the row does not exist — no receipt, so no token
+   can be minted for a deleted app;
+7. allocate nothing by itself; allocation happens only in `accept`.
+
+The existence check is not serialized against a concurrent delete, and does not
+need to be: the receipt authorises no write, the row is unchanged, and the first
+observation carrying the token fails closed on the
+`lifecycle_events.app_id → applications.id` foreign key. This is recorded as a
+trade-off, not an oversight: taking `BEGIN IMMEDIATE` to prove a negative would
+serialize every adoption against every writer for no state change.
+
+**8.13.11.6 What this does not change.** `Refused` still may carry committed
+transitions (a crash discovered by a probe is recorded and the retry refused);
+`Refused.track = Some` still means "observe, start nothing"; `Nothing` still
+means nothing happened. WebKit remains unable to produce `LiveWindowless`: a
+conforming adapter reports `NoRuntime`, and any other presence is the
+`UNSUPPORTED_EVIDENCE` refusal with `Intent::None`, no transition and no token.
 
 ---
 
@@ -2131,3 +2353,72 @@ reading will: the real timing of Chromium window appearance on slow machines
 frequency of concurrent NEXUS instances (R2). Each has a proposed test in §9.5
 and must be recorded as a limitation until run.
 
+
+---
+
+## Addendum M5 — operative amendments to §8.4 and §8.13 (2026-12-11)
+
+This addendum is additive. The M3.1 WebKit presence model and the M3.3 Chromium
+ownership classification are the implemented contract; M4 audited them and M5
+closed the bounded gaps. Nothing above is rewritten. Where this addendum and
+§8.4 disagree, this addendum is operative.
+
+### A. `Installed + LiveWindowless` is refused, not tracked
+
+§8.4's row "*`Installed`, `Unloaded`, `Error` + `LiveWindowless` → `RefuseWindowless`:
+`Intent::Track`*" is correct for `Unloaded`/`Error` and **superseded for
+`Installed`**. `Installed` has no lifecycle claim to repair, and the table refuses
+`Installed + LiveWindow`, so a token allocated here could never be used once the
+window appeared. The operative row is:
+
+| Current `S` | Probe `P` | Recorded states | Action |
+|---|---|---|---|
+| `Installed` | `LiveWindowless` | none | `Refused` (`WINDOWLESS_RUNTIME`); no token, process untouched |
+| `Installed` | `LiveWindow` | none | `Refused` (`RUNTIME_NOT_ADOPTED`) |
+
+`Unloaded`/`Error` + `LiveWindowless` still track and re-bind through §5.5 when
+the window appears.
+
+### B. Chromium end evidence across a genuine restart
+
+`owner::inspect` maps the singleton-lock classification to the presence the
+coordinator receives:
+
+| Lock state (no verified owner) | Presence | Meaning |
+|---|---|---|
+| `Absent` | `NoRuntime` | established absence; a normal exit removed the lock |
+| `DeadOwner` (absent PID) | `Gone { clean: Some(false) }` | the runtime ended without removing the lock: abrupt |
+| `ReusedOwner` (start time differs from the verified sample) | `Gone { clean: Some(false) }` | the owner is verified dead and the PID was reused: abrupt |
+| `Malformed`, `Unreadable`, `UnverifiedOwner` | `Uncertain` | no launch, adoption, token or retirement |
+| zombie with readable start time linked to the lock identity | `DeadOwner` | owns nothing: verified dead |
+| zombie without a readable start time | `Unreadable` | not proof of prior ownership |
+
+Only a lock that does not exist is a clean end. The process identity is not
+persisted across restarts, so the lock inside the application's dedicated profile
+plus the durable row claiming a runtime is the end evidence available; NEXUS
+never infers a crash from a missing PID alone.
+
+### C. Adoption starts the worker
+
+`ChromiumHost::bind` starts the single worker thread before monitoring begins,
+and `request_scan` starts it idempotently if it is missing. A worker that cannot
+start, or a dispatch that fails, is reported and retried on the next tick; it is
+never represented as successful monitoring. `open`'s early return for a tracked
+application is therefore no longer able to leave an adopted runtime unobserved.
+
+### D. WebKit main-frame failure while `Active`
+
+A `LoadFailed` observation is not runtime destruction. For `Active` + `LoadFailed`
+the table records nothing, the live `WebView` stays visible, and the UI reveals a
+non-blocking banner whose Reload action navigates the **same** runtime back to the
+registered address. The status page with Retry remains only for a failure that
+retired the token (`Error`). No second `WebView`, session or generation is
+created.
+
+### E. Coordinator authority (restated)
+
+The operative statements in §8.13.1–§8.13.2 stand: the coordinator owns every
+lifecycle decision and `commit_plan` is the only lifecycle writer; adapters
+present engine-supported evidence and never call `AppRegistry::transition`.
+`Uncertain` evidence allocates and retires nothing, and a terminal retirement is
+bound to the exact generation that produced it.
