@@ -23,12 +23,72 @@ every line with `md5sum -c` before it builds the package.
 # 1. release binary (locked dependency resolution)
 cargo build --release --locked
 
-# 2. package
-packaging/build-deb.sh --binary target/release/nexus --version 0.1.0-4
+# 2. package — --version is required, there is no default
+packaging/build-deb.sh --binary target/release/nexus --version 0.1.0-5 \
+    --out target/deb
 ```
 
 The output goes to `target/deb/` unless `--out DIR` says otherwise. The script
-prints the path, the SHA-256, the size and the resolved `Depends` line.
+prints the path, the SHA-256, the size, the `Installed-Size` and the resolved
+`Depends` line.
+
+Safety rules (M11.2 Gate C2):
+
+- `--version` is required and must be a Debian version. There is no default.
+- `0.1.0-4` is refused unless `--allow-historical` is given. Do not pass that
+  flag for a new build.
+- An existing `.deb` in the output directory is refused unless `--overwrite`
+  is given. Nothing pre-existing is replaced by accident, and the published
+  `0.1.0-4` package can not be overwritten by a plain run.
+- The package is assembled in a private temporary tree and written to a hidden
+  temporary file first. A failed run leaves neither a half-written package nor
+  a changed existing one.
+- `Installed-Size` is the sum of the payload file sizes rounded up to whole
+  KiB. It does not use `du`, so it does not depend on the filesystem or on
+  `$TMPDIR`.
+- `LC_ALL=C` and `TZ=UTC` are pinned, so the changelog date is the same under
+  any caller locale, and it always comes from `SOURCE_DATE_EPOCH`.
+
+## Provenanced release (M11.2)
+
+Use the release entry point instead of the two steps above. It refuses dirty
+source, pins the compiler, normalises timestamps and paths, and writes the
+checksums and the provenance record:
+
+```sh
+packaging/release/build-release.sh --version 0.1.0-5 --tag v0.1.0-5
+packaging/release/build-release.sh --version 0.1.0-5 --tag v0.1.0-5 \
+    --preflight-only        # check every rule, build nothing
+```
+
+The directory `target/provenance/<version>/` then holds the executable, the
+`.deb`, `provenance.txt` and `SHA256SUMS`, and the script verifies them before
+it exits. Release mode needs a clean index and worktree, an explicit
+`--tag` that is annotated and peels to `HEAD`, and a compiler that matches
+`rust-toolchain.toml`. It refuses version `0.1.0-4`, the published historical
+candidate, and it never creates or moves a tag. `--test-mode` builds a local
+experiment from an uncommitted tree and marks the record `source-clean: no`,
+`release-candidate: no`; `nexus-provenance verify --require-release` rejects
+such a record.
+
+The four files are produced and verified in a hidden staging directory inside
+the output directory. `provenance.txt` is written with `status: incomplete`;
+`nexus-provenance finalize` writes `status: complete` only after the package,
+the packaged executable, the ELF architecture and the version/architecture
+agreement all verify, and only then are the files moved into place and verified
+again. A failed run removes its own staging directory and publishes nothing.
+
+Timestamp policy: `SOURCE_DATE_EPOCH` comes from the source commit time, and
+`build-deb.sh` applies it to the changelog, the payload mtimes and the archive
+members. A build with no resolvable timestamp stops; it never uses the wall
+clock.
+
+The release directory format and every `provenance.txt` field are documented in
+`nexus/research/phase-2b.4/M11_2_BUILD_PROVENANCE_FORMAT.md`. Verify a
+record with `packaging/release/nexus-provenance verify --directory DIR`, and
+require a release with `--require-release --repo <repository>`; the checksum
+manifest tool is `packaging/release/nexus-release` (it also signs a manifest
+when a release key exists; no key exists yet).
 
 Development packages needed on the build system:
 
@@ -83,3 +143,9 @@ touches it, and a reinstall reuses it. Settings live in
 
 - No package signing, no APT repository, no upload.
 - `0.1.0-4` is a release candidate, not a published release.
+- Reproducibility is measured, not promised. Two test-mode builds from one
+  commit in different absolute directories gave a byte-identical executable and
+  a byte-identical `.deb` on one host, and the package is byte-identical when
+  the staging tree is on tmpfs or on an ext filesystem. A different host, a
+  different distribution or a different `rustc` package is untested. See
+  `nexus/research/phase-2b.4/M11_2_REPRODUCIBILITY_RESULTS.md`.

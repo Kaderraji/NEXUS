@@ -1,0 +1,14 @@
+# Toolchain pin for build provenance (M11.2).
+#
+# 1.93.1 is the compiler that produced `0.1.0-4` (`rustc 1.93.1 (01f6ddf75
+# 2026-02-11)`) and the version installed on the Ubuntu 24.04 and 26.04 build
+# hosts. `Cargo.toml` sets `rust-version = "1.92"`; that is the minimum, not the
+# pin. Build with this exact release, or the binary will not match the provenance
+# record. `packaging/release/build-release.sh` checks it and refuses a mismatch.
+#
+# The pin is advisory on a host without rustup: the distributed `rustc` package
+# ignores this file. The build script compares `rustc --version --verbose`
+# against the pinned release and fails when the pin is not honoured.
+[toolchain]
+channel = "1.93.1"
+profile = "minimal"

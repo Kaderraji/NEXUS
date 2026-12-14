@@ -1,6 +1,6 @@
 # NEXUS — Status
 
-Last updated: 2026-12-12
+Last updated: 2026-12-13
 
 ## Done
 
@@ -460,16 +460,89 @@ Last updated: 2026-12-12
   - GNOME Shell and native Wayland remain unverified; the 26.04 test ran on X11
     only. `rustfmt` and `clippy` are still not installed.
 
+- **Phase 2B.4 M11.1** — public repository and release tag
+  (`nexus/research/phase-2b.4/M11_1_PUBLICATION_FINAL_REPORT.md`).
+  - `Kaderraji/NEXUS` is public; `main` is
+    `db2ede13fd3519b3e6fafa53d15891f5a35d7cdc`. Tag `v0.1.0-4` is annotated,
+    object `316e2bfd…`, peels to `d3ec8b9` (the release source).
+  - The whole M0–M11.1 history is committed on `feat/phase-1-foundation`; the
+    branch was pushed to `main` with a fast-forward.
+- **Phase 2B.4 M11.2 Gate A** — read-only provenance audit
+  (`nexus/research/phase-2b.4/M11_2_GATE_A_PROVENANCE_AUDIT.md`). Verdict:
+  CONDITIONAL. The `0.1.0-4` artifact is internally consistent and its binary
+  hash matches the historical report, but no contemporaneous build record,
+  toolchain pin, timestamp normalisation or checksum list exists, and the tag
+  postdates the build.
+- **Phase 2B.4 M11.2 Gate B** — build provenance implementation
+  (`nexus/research/phase-2b.4/M11_2_GATE_B_EXECUTION_REPORT.md`). Verdict:
+  CONDITIONAL.
+  - `packaging/release/build-release.sh` builds a release directory only from
+    an identified commit with a clean index and worktree. It records the commit
+    and tree, the toolchain and host versions, the exact command, the
+    `SOURCE_DATE_EPOCH` and its derivation, and the path remaps. It writes
+    `provenance.txt` and a deterministic `SHA256SUMS`, then verifies both.
+  - `packaging/release/nexus-provenance` writes and verifies the record and
+    fails closed. `test-nexus-provenance.sh` passes 30 cases, including all 11
+    required negative cases. `nexus-release` still owns the checksum and
+    signing path.
+  - `build-deb.sh` now takes `SOURCE_DATE_EPOCH` from the commit time and stops
+    if none can be resolved; the changelog, payload mtimes and `ar` members all
+    use it. `rust-toolchain.toml` pins rustc 1.93.1.
+  - Two test builds of `0.1.0-5` from the same source in different absolute
+    directories produced a **byte-identical** executable
+    (`fd96b723…75a37`) and package (`3cd88440…dbc86`); only the external
+    `provenance.txt` and `SHA256SUMS` differ, by build directory and wall-clock
+    time. See `M11_2_REPRODUCIBILITY_RESULTS.md`.
+  - Path remaps removed all home, Cargo-home, checkout and build-directory
+    strings. 44 `/build/rustc-…` strings remain from the distro `rustc`'s
+    precompiled `libstd`; they are documented and not removable here.
+  - Regressions: 230 headless tests, 37/37 WebKit graphical and 27/27 Chromium
+    graphical tests on `:0`, `make check` and the provenance suite pass.
+    `rustfmt`/`clippy` are still not installed.
+  - Test artifacts are local, unsigned and marked `release-candidate: no`. The
+    release path still needs a clean committed source and the Noble
+    environment. `0.1.0-4` and its tag are unchanged.
+- **Phase 2B.4 M11.2 Gate C1** — read-only review of the Gate B implementation
+  (`nexus/research/phase-2b.4/M11_2_GATE_C1_IMPLEMENTATION_REVIEW.md`).
+  Verdict: CONDITIONAL, with two High findings: `build-deb.sh` overwrote an
+  existing `.deb` and defaulted to version `0.1.0-4`, and `Installed-Size`
+  came from `du`, which follows the filesystem.
+- **Phase 2B.4 M11.2 Gate C2** — release tooling hardening
+  (`nexus/research/phase-2b.4/M11_2_GATE_C2_EXECUTION_REPORT.md`). Verdict:
+  PASS. H1, H2 and M1–M7 are fixed and tested.
+  - `build-deb.sh` now requires `--version`, refuses `0.1.0-4` without
+    `--allow-historical`, refuses an existing package without `--overwrite`,
+    builds into a hidden temporary file and publishes atomically, pins
+    `LC_ALL=C`/`TZ=UTC`, and computes `Installed-Size` from payload file sizes
+    instead of `du`.
+  - `nexus-provenance` now verifies the executable inside the `.deb`
+    (`dpkg-deb --fsys-tarfile`, never installed), the Debian control metadata,
+    the ELF machine, and the agreement between version, architecture and file
+    names. `write` records `status: incomplete`; only `finalize` records
+    `status: complete`, after full verification. `--require-release` demands a
+    clean tree, an annotated tag that peels to `HEAD`, and that commit recorded.
+  - `build-release.sh` requires `--tag`, checks the annotated tag, has
+    `--preflight-only`, and publishes from a hidden staging directory only
+    after the whole directory verifies.
+  - Tests: 61 provenance cases, 33 release-entry cases, 36 packaging cases
+    (1 skipped: no non-English locale is installed). Package bytes are
+    identical across tmpfs and ext staging trees and across caller locales.
+  - Regressions: 230 headless tests, `make check`, 37/37 WebKit and Chromium
+    graphical suites on `:0`. `rustfmt`/`clippy` still not installed.
+  - `0.1.0-4` and its tag are unchanged; nothing is committed, staged or
+    pushed.
+
 ## In progress
 
-Nothing is mid-change. Phase 2B.4 M0–M10.10 are complete and uncommitted. Phases
-2B.1, 2B.1.1, 2B.2, 2B.3 and 2B.3.1 are committed on branch
-`feat/phase-1-foundation` as atomic commits.
+Nothing is mid-change. Phase 2B.4 M0–M11.1 are complete and committed on
+`feat/phase-1-foundation` and published on `main`. The M11.2 implementation and
+reports are local and uncommitted, awaiting review.
 
 ## Next steps
 
-1. Review Phase 2B.4 M0–M8.2 and the M8.3/M9 reports, then commit in small
-   atomic commits (the phase rules forbade committing during the work).
+1. Review the M11.2 Gate C1 review and the Gate C2 hardening. If accepted,
+   commit the tooling, create the next annotated tag and run one release-mode
+   build from that exact tag in the intended Noble environment.
 2. M9 is implemented and reviewed. Read `M9_EXECUTION_REPORT.md` for the
    evidence, the known limits (hard-link publication, no size check for chunked
    responses, stale `.part` files are never swept) and the security review.

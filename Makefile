@@ -16,12 +16,13 @@ APP      := nexus
 HARNESS  := nexus/research/phase-0.5/harness
 TARGET   := $(abspath nexus/research/phase-0.5/target)
 SCRIPTS  := nexus/research/phase-0.5/scripts
+RELEASE  := nexus/packaging/release
 
 .PHONY: check build test lint app-check app-build app-test app-fmt app-lint \
-        harness-build harness-test
+        harness-build harness-test prov-test
 
 # Full check: everything CI would run.
-check: build test lint
+check: build test lint prov-test
 
 build: harness-build app-build
 
@@ -58,4 +59,14 @@ lint: app-fmt app-lint
 		python3 -c "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')" "$$f" || exit 1; \
 	done
 	@for f in $(SCRIPTS)/*.sh; do bash -n "$$f" || exit 1; done
+	@python3 -c "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')" $(RELEASE)/nexus-release $(RELEASE)/nexus-provenance
+	@for f in $(RELEASE)/*.sh nexus/packaging/*.sh; do bash -n "$$f" || exit 1; done
 	@echo "lint: python and bash syntax OK"
+
+# Release tooling: provenance writer/verifier, the release entry point and the
+# packaging script. The release suite builds a toy crate in a temporary
+# repository; no project artifact and no network is used.
+prov-test:
+	bash $(RELEASE)/test-nexus-provenance.sh
+	bash $(RELEASE)/test-build-release.sh
+	bash nexus/packaging/test-build-deb.sh
