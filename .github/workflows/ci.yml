@@ -1,0 +1,155 @@
+# NEXUS continuous integration — first slice (M11.2 / M11.3 Gate B).
+#
+# Three independent jobs on an explicit Ubuntu 26.04 image: lint, unit tests and
+# the release-tooling suites. There is no graphical job, no Noble job, no
+# artifact upload, no cache, no secret and no publication step.
+#
+# Security contract:
+#   * read-only GITHUB_TOKEN; no job overrides it;
+#   * no secrets, variables, environments or OIDC;
+#   * every third-party action is pinned to a full commit SHA;
+#   * `pull_request_target` is not used, so fork pull requests run untrusted code
+#     only with a read-only token and no secrets.
+#
+# The Rust toolchain is installed with `rustup`, which the runner image already
+# provides, so no third-party toolchain action is needed. The version is the pin
+# in `nexus/rust-toolchain.toml` (1.93.1).
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Least privilege for every job. No job needs more, so none raises it.
+permissions:
+  contents: read
+
+# One run per ref: a new push cancels the previous run of the same ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Formatting and lints, exactly as the repository defines them.
+  # `make lint` runs `cargo fmt --check`, then
+  # `cargo clippy --locked --all-targets --all-features -- -D warnings`, then the
+  # Python and Bash syntax checks. The Makefile prints "SKIPPED" and exits 0 when
+  # `cargo-fmt` or `cargo-clippy` is absent, so this job asserts both exist
+  # before it calls the target.
+  # ---------------------------------------------------------------------------
+  lint:
+    name: lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      # Not in the runner image manifest. Clippy builds every target, including
+      # the graphical test binaries, so it needs the same headers as the tests.
+      - name: Install GTK4, libadwaita and WebKitGTK development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev \
+            libsqlite3-dev \
+            libx11-dev \
+            pkg-config
+
+      - name: Install Rust 1.93.1 with rustfmt and clippy
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal -c rustfmt -c clippy
+          rustup run 1.93.1 rustc --version
+
+      # Run inside `nexus/` so the rustup proxy selects the pinned 1.93.1
+      # toolchain, which is the one `make lint` will use.
+      - name: Assert that rustfmt and clippy are callable
+        working-directory: nexus
+        run: |
+          cargo fmt --version
+          cargo clippy --version
+
+      - name: Run formatting, Clippy and script syntax checks
+        run: make lint
+
+  # ---------------------------------------------------------------------------
+  # The existing headless test suite: 230 tests from `cargo test --locked` in
+  # `nexus/`. The two graphical suites are `harness = false` and print a skip
+  # message without a display; they are not run here.
+  # ---------------------------------------------------------------------------
+  unit:
+    name: unit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install GTK4, libadwaita and WebKitGTK development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev \
+            libsqlite3-dev \
+            libx11-dev \
+            pkg-config
+
+      - name: Install Rust 1.93.1
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup run 1.93.1 rustc --version
+
+      - name: Show the toolchain in use
+        working-directory: nexus
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Run the headless test suite
+        working-directory: nexus
+        run: cargo test --locked
+
+  # ---------------------------------------------------------------------------
+  # The release-tooling suites: provenance (61), release entry point (44) and
+  # package builder (56 pass, 1 skip when no non-English locale is installed).
+  # They build only a disposable toy crate; no project artifact is produced.
+  # ---------------------------------------------------------------------------
+  packaging:
+    name: packaging
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.93.1
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup run 1.93.1 rustc --version
+
+      - name: Assert that the packaging suite prerequisites exist
+        run: |
+          for tool in cargo rustc git python3 dpkg-deb dpkg-shlibdeps gpg gzip tar; do
+            command -v "$tool" >/dev/null || { echo "missing prerequisite: $tool" >&2; exit 1; }
+          done
+
+      - name: Run the release-tooling suites
+        run: make prov-test
