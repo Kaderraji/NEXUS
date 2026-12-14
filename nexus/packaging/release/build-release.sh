@@ -63,6 +63,42 @@ usage() {
 
 die() { echo "error: $*" >&2; exit 1; }
 
+# Read the source version from the [package] table of Cargo.toml. The table is
+# tracked explicitly, so a dependency, a target or a metadata table can never
+# supply the value. A missing table, a missing key or an unusable value is an
+# error: this check fails closed. The identical routine exists in
+# packaging/build-deb.sh; change both or neither.
+cargo_package_version() {
+    local manifest=$1 value
+    [ -f "$manifest" ] || die "source manifest not found: $manifest"
+    value="$(awk '
+        /^[[:space:]]*\[/ {
+            section = $0
+            gsub(/[][[:space:]]/, "", section)
+            next
+        }
+        section == "package" && /^[[:space:]]*version[[:space:]]*=/ {
+            line = $0
+            sub(/^[^=]*=[[:space:]]*/, "", line)
+            sub(/[[:space:]]*#.*$/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            gsub(/"/, "", line)
+            print line
+            exit
+        }
+    ' "$manifest")"
+    [ -n "$value" ] || die "no version in the [package] table of $manifest"
+    case "$value" in
+        [0-9]*) ;;
+        *) die "the [package] version '$value' in $manifest does not start with a digit" ;;
+    esac
+    case "$value" in
+        *[!0-9A-Za-z.+~]*)
+            die "the [package] version '$value' in $manifest contains a character that cannot appear in the upstream part of a Debian version" ;;
+    esac
+    printf '%s\n' "$value"
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) VERSION="${2:-}"; shift 2 ;;
@@ -96,6 +132,20 @@ esac
 if [ "$VERSION" = "0.1.0-4" ]; then
     die "0.1.0-4 is the published release candidate and must not be rebuilt"
 fi
+
+# Source-version consistency (M11.2 Gate D2.1). The Debian version is the source
+# version plus a non-empty Debian revision: <source>-<revision>. This is policy
+# rule 1 in M11_0_RELEASE_ENGINEERING_AUDIT.md section 6.3. The comparison is a
+# literal prefix test, not an ordering test, so 0.1.0-5 and 0.1.0-10 both match
+# source 0.1.0 while 0.10.0-1 and 0.1.0foo-1 do not. The supplied version is
+# never rewritten. Identical routine in packaging/build-deb.sh. This runs before
+# any repository query, any output path is resolved and any build starts.
+SOURCE_VERSION="$(cargo_package_version "$ROOT/Cargo.toml")"
+case "$VERSION" in
+    "$SOURCE_VERSION"-?*) ;;
+    *) die "version '$VERSION' does not use the source version '$SOURCE_VERSION' from Cargo.toml: expected '$SOURCE_VERSION-<revision>'" ;;
+esac
+
 if [ "$TEST_MODE" -eq 0 ] && [ -z "$TAG" ]; then
     die "release mode needs --tag: a release is built from an annotated tag"
 fi

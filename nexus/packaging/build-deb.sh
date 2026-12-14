@@ -52,6 +52,45 @@ usage() {
 
 die() { echo "error: $*" >&2; exit 1; }
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+
+# Read the source version from the [package] table of Cargo.toml. The table is
+# tracked explicitly, so a dependency, a target or a metadata table can never
+# supply the value. A missing table, a missing key or an unusable value is an
+# error: this check fails closed. The identical routine exists in
+# release/build-release.sh; change both or neither.
+cargo_package_version() {
+    local manifest=$1 value
+    [ -f "$manifest" ] || die "source manifest not found: $manifest"
+    value="$(awk '
+        /^[[:space:]]*\[/ {
+            section = $0
+            gsub(/[][[:space:]]/, "", section)
+            next
+        }
+        section == "package" && /^[[:space:]]*version[[:space:]]*=/ {
+            line = $0
+            sub(/^[^=]*=[[:space:]]*/, "", line)
+            sub(/[[:space:]]*#.*$/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            gsub(/"/, "", line)
+            print line
+            exit
+        }
+    ' "$manifest")"
+    [ -n "$value" ] || die "no version in the [package] table of $manifest"
+    case "$value" in
+        [0-9]*) ;;
+        *) die "the [package] version '$value' in $manifest does not start with a digit" ;;
+    esac
+    case "$value" in
+        *[!0-9A-Za-z.+~]*)
+            die "the [package] version '$value' in $manifest contains a character that cannot appear in the upstream part of a Debian version" ;;
+    esac
+    printf '%s\n' "$value"
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --binary) BINARY="${2:-}"; shift 2 ;;
@@ -87,11 +126,21 @@ if [ "$VERSION" = "0.1.0-4" ] && [ "$ALLOW_HISTORICAL" -eq 0 ]; then
     die "0.1.0-4 is the published release candidate and must not be rebuilt (use --allow-historical only to reproduce it deliberately)"
 fi
 
+# Source-version consistency (M11.2 Gate D2.1). The Debian version is the source
+# version plus a non-empty Debian revision: <source>-<revision>. This is policy
+# rule 1 in M11_0_RELEASE_ENGINEERING_AUDIT.md section 6.3. The comparison is a
+# literal prefix test, not an ordering test, so 0.1.0-5 and 0.1.0-10 both match
+# source 0.1.0 while 0.10.0-1 and 0.1.0foo-1 do not. The supplied version is
+# never rewritten. Identical routine in release/build-release.sh.
+SOURCE_VERSION="$(cargo_package_version "$ROOT/Cargo.toml")"
+case "$VERSION" in
+    "$SOURCE_VERSION"-?*) ;;
+    *) die "version '$VERSION' does not use the source version '$SOURCE_VERSION' from Cargo.toml: expected '$SOURCE_VERSION-<revision>'" ;;
+esac
+
 command -v dpkg-deb >/dev/null || die "dpkg-deb is required"
 command -v dpkg-shlibdeps >/dev/null || die "dpkg-shlibdeps is required"
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/.." && pwd)"
 [ -n "$OUT" ] || OUT="$ROOT/target/deb"
 PACKAGE="$OUT/nexus-desktop_${VERSION}_${ARCH}.deb"
 

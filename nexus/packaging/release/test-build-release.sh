@@ -82,7 +82,7 @@ make_repo() {
   cat >"$REPO/Cargo.toml" <<'CARGO'
 [package]
 name = "nexus"
-version = "0.1.0"
+version = "9.9.9"
 edition = "2021"
 publish = false
 
@@ -117,38 +117,41 @@ if ! make_repo; then
   exit 1
 fi
 OUT="$TMP/out"
+# The fixture source version is 9.9.9, so every build version needs that prefix
+# (M11.2 Gate D2.1). The tag name stays v9.9.9 for readability.
+V_FIX="9.9.9-1"
 
 # --- accepted preflight -----------------------------------------------------
 expect_pass "a clean tagged source passes the release preflight" -- \
-  run --version 9.9.9 --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 [ ! -e "$OUT" ] \
   && pass "preflight writes no output directory" \
   || fail "preflight writes no output directory" "output directory exists"
 
 expect_pass "an uncommitted-but-tagged source passes the test-mode preflight" -- \
-  run --version 9.9.9 --tag v9.9.9 --test-mode --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --test-mode --preflight-only --out "$OUT" --build-dir "$TMP/build"
 
 # --- rejected preflight: source state --------------------------------------
 printf 'x\n' >>"$REPO/src/main.rs"
 expect_fail "a modified tracked file is rejected" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 git -C "$REPO" checkout -q -- src/main.rs
 
 printf 'staged\n' >"$REPO/staged.txt"
 git -C "$REPO" add staged.txt
 expect_fail "a staged addition is rejected" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 git -C "$REPO" rm -q --cached staged.txt
 rm -f "$REPO/staged.txt"
 
 printf 'untracked\n' >"$REPO/untracked.txt"
 expect_fail "an untracked file is rejected" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 rm -f "$REPO/untracked.txt"
 
 printf 'x\n' >>"$REPO/src/main.rs"
 expect_fail "a dirty tree cannot produce a release build" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --out "$OUT" --build-dir "$TMP/build"
 [ ! -e "$OUT" ] \
   && pass "a refused release build writes no output directory" \
   || fail "a refused release build writes no output directory" "output directory exists"
@@ -156,14 +159,14 @@ git -C "$REPO" checkout -q -- src/main.rs
 
 # --- rejected preflight: tag rules -----------------------------------------
 expect_fail "release mode without --tag is rejected" 1 -- \
-  run --version 9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --preflight-only --out "$OUT" --build-dir "$TMP/build"
 
 expect_fail "a missing tag is rejected" 1 -- \
-  run --version 9.9.9 --tag v9.9.8 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.8 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 
 git -C "$REPO" tag light9
 expect_fail "a lightweight tag is rejected in release mode" 1 -- \
-  run --version 9.9.9 --tag light9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag light9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 
 FIRST=$(git -C "$REPO" rev-parse HEAD)
 printf 'second\n' >"$REPO/second.txt"
@@ -171,13 +174,13 @@ git -C "$REPO" add second.txt
 git -C "$REPO" commit -qm "second"
 git -C "$REPO" tag -a v9.9.8 -m "second release" "$FIRST"   # peels to the old commit
 expect_fail "a tag that does not peel to HEAD is rejected" 1 -- \
-  run --version 9.9.9 --tag v9.9.8 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.8 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 git -C "$REPO" reset -q --hard "$FIRST"
 git -C "$REPO" tag -d v9.9.8 >/dev/null
 
 # --- rejected preflight: version, toolchain, output ------------------------
 expect_fail "a malformed version is rejected" 1 -- \
-  run --version 9.9.9_beta --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX"_beta --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 
 expect_fail "a missing version is rejected" 2 -- \
   run --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
@@ -185,24 +188,54 @@ expect_fail "a missing version is rejected" 2 -- \
 expect_fail "the historical version 0.1.0-4 is refused" 1 -- \
   run --version 0.1.0-4 --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 
+# --- rejected preflight: the version must use the source version -----------
+# The fixture manifest says 9.9.9, so the Debian version must be 9.9.9-<n>.
+for bad_version in 9.9.9 0.1.0-1 10.0.0-1 9.9.10-1 0.1.0-5; do
+  expect_fail "a version that is not '9.9.9-<revision>' is rejected ($bad_version)" 1 -- \
+    run --version "$bad_version" --tag v9.9.9 --preflight-only \
+    --out "$TMP/out-version" --build-dir "$TMP/build-version"
+done
+[ ! -e "$TMP/out-version" ] && [ ! -e "$TMP/build-version" ] \
+  && pass "a rejected version creates no output or build directory" \
+  || fail "a rejected version creates no output or build directory"
+expect_pass "a different revision of the source version is accepted" -- \
+  run --version 9.9.9-2 --tag v9.9.9 --preflight-only \
+  --out "$TMP/out-version-ok" --build-dir "$TMP/build-version-ok"
+
+# A rejected version must fail before cargo is invoked at all.
+MARK_STUB="$TMP/mark-stub"
+MARK_FILE="$TMP/cargo-was-called"
+mkdir -p "$MARK_STUB"
+cat >"$MARK_STUB/cargo" <<STUB
+#!/bin/sh
+: >"$MARK_FILE"
+exit 1
+STUB
+chmod 0755 "$MARK_STUB/cargo"
+PATH="$MARK_STUB:$PATH" run --version 0.2.0-1 --tag v9.9.9 --preflight-only \
+  --out "$TMP/out-version" --build-dir "$TMP/build-version" >/dev/null 2>&1
+[ ! -e "$MARK_FILE" ] \
+  && pass "a rejected version never invokes cargo" \
+  || fail "a rejected version never invokes cargo" "cargo ran"
+
 expect_fail "an unsupported architecture is rejected" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --arch riscv64 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --arch riscv64 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 
 expect_fail "the historical artifact directory is refused" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --preflight-only --out "$REPO/target/deb" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only --out "$REPO/target/deb" --build-dir "$TMP/build"
 
 mkdir -p "$OUT"
-printf 'existing\n' >"$OUT/nexus_9.9.9_amd64"
+printf 'existing\n' >"$OUT/nexus_${V_FIX}_amd64"
 expect_fail "an existing output artifact is refused" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
-[ "$(cat "$OUT/nexus_9.9.9_amd64")" = "existing" ] \
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+[ "$(cat "$OUT/nexus_${V_FIX}_amd64")" = "existing" ] \
   && pass "a refused run leaves the existing artifact untouched" \
   || fail "a refused run leaves the existing artifact untouched"
 rm -rf "$OUT"
 
 mv "$REPO/rust-toolchain.toml" "$TMP/rust-toolchain.toml.bak"
 expect_fail "a missing rust-toolchain.toml is rejected" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 mv "$TMP/rust-toolchain.toml.bak" "$REPO/rust-toolchain.toml"
 
 sed -i 's/^channel = .*/channel = "0.0.1"/' "$REPO/rust-toolchain.toml"
@@ -210,7 +243,7 @@ git -C "$REPO" add -A
 git -C "$REPO" commit -qm "wrong pin"
 git -C "$REPO" tag -f -a v9.9.9 -m "moved" >/dev/null 2>&1
 expect_fail "a toolchain that does not match the pin is rejected" 1 -- \
-  run --version 9.9.9 --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only --out "$OUT" --build-dir "$TMP/build"
 sed -i "s/^channel = .*/channel = \"$RUSTC_CHANNEL\"/" "$REPO/rust-toolchain.toml"
 git -C "$REPO" add -A
 git -C "$REPO" commit -qm "correct pin"
@@ -230,7 +263,7 @@ exit 101
 STUB
 chmod 0755 "$STUB/cargo"
 
-PATH="$STUB:$PATH" run --version 9.9.9 --tag v9.9.9 --out "$OUT" --build-dir "$TMP/build" \
+PATH="$STUB:$PATH" run --version "$V_FIX" --tag v9.9.9 --out "$OUT" --build-dir "$TMP/build" \
   >/dev/null 2>&1
 rc=$?
 [ "$rc" -ne 0 ] \
@@ -248,8 +281,8 @@ rm -rf "$OUT"
 
 # --- successful test-mode build --------------------------------------------
 if expect_pass "a test-mode build produces a verified directory" -- \
-     run --version 9.9.9 --tag v9.9.9 --test-mode --out "$OUT" --build-dir "$TMP/build"; then
-  for name in nexus_9.9.9_amd64 nexus-desktop_9.9.9_amd64.deb provenance.txt SHA256SUMS; do
+     run --version "$V_FIX" --tag v9.9.9 --test-mode --out "$OUT" --build-dir "$TMP/build"; then
+  for name in nexus_${V_FIX}_amd64 nexus-desktop_${V_FIX}_amd64.deb provenance.txt SHA256SUMS; do
     [ -s "$OUT/$name" ] \
       && pass "the test-mode directory contains $name" \
       || fail "the test-mode directory contains $name"
@@ -270,6 +303,28 @@ if expect_pass "a test-mode build produces a verified directory" -- \
 else
   skip "test-mode record checks" "the test-mode build did not succeed"
 fi
+
+# --- the version check follows the manifest, not a constant --------------
+sed -i 's/^version = "9.9.9"/version = "2.0.0"/' "$REPO/Cargo.toml"
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm "bump the source version"
+git -C "$REPO" tag -f -a v9.9.9 -m "annotated release tag" >/dev/null 2>&1
+expect_fail "the old version is rejected after the manifest version changes" 1 -- \
+  run --version "$V_FIX" --tag v9.9.9 --preflight-only \
+  --out "$TMP/out-mut" --build-dir "$TMP/build-mut"
+expect_pass "the new manifest version is accepted" -- \
+  run --version 2.0.0-1 --tag v9.9.9 --preflight-only \
+  --out "$TMP/out-mut-ok" --build-dir "$TMP/build-mut-ok"
+
+# A manifest with no [package] version must fail closed, not fall back.
+grep -v '^version = "2.0.0"$' "$REPO/Cargo.toml" >"$TMP/Cargo.toml.nover"
+cp "$TMP/Cargo.toml.nover" "$REPO/Cargo.toml"
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm "drop the package version"
+git -C "$REPO" tag -f -a v9.9.9 -m "annotated release tag" >/dev/null 2>&1
+expect_fail "a manifest without a [package] version is rejected" 1 -- \
+  run --version 2.0.0-1 --tag v9.9.9 --preflight-only \
+  --out "$TMP/out-mut" --build-dir "$TMP/build-mut"
 
 printf '\n%d passed, %d failed, %d skipped\n' "$PASSED" "$FAILED" "$SKIPPED"
 [ "$FAILED" -eq 0 ] || exit 1

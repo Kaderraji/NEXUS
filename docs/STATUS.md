@@ -531,6 +531,21 @@ Last updated: 2026-12-13
     graphical suites on `:0`. `rustfmt`/`clippy` still not installed.
   - `0.1.0-4` and its tag are unchanged; nothing is committed, staged or
     pushed.
+- **Phase 2B.4 M11.2 Gate D2.1** — source-version consistency
+  (`nexus/research/phase-2b.4/M11_2_GATE_D2_1_VERSION_ENFORCEMENT_REPORT.md`).
+  Verdict: PASS.
+  - Policy rule 1 of `M11_0_RELEASE_ENGINEERING_AUDIT.md` was documented but not
+    enforced: both build entry points accepted any Debian version. The package
+    version must now be the `Cargo.toml` `[package]` version plus a Debian
+    revision.
+  - `build-deb.sh` and `release/build-release.sh` each read the version from the
+    `[package]` table with the same fail-closed routine, so a dependency table, a
+    missing key or a missing manifest can never supply the value. The check is a
+    literal prefix test, so `0.1.0-10` matches `0.1.0` while `0.10.0-1` does not.
+  - Rejection happens before any repository query, output path or build. 17 new
+    packaging cases and 11 new release-entry cases cover both directions and the
+    side effects; the packaging suite is 56 passed (1 skipped), the release suite
+    44 passed.
 
 ## In progress
 

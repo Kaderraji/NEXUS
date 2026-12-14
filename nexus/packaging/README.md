@@ -35,6 +35,13 @@ prints the path, the SHA-256, the size, the `Installed-Size` and the resolved
 Safety rules (M11.2 Gate C2):
 
 - `--version` is required and must be a Debian version. There is no default.
+- `--version` must be the source version from `nexus/Cargo.toml` followed by a
+  Debian revision: `<source>-<revision>`, for example `0.1.0-5`. The value comes
+  from the `[package]` table and is never hardcoded. A version from another
+  upstream version (`0.2.0-1`, `0.10.0-1`) or without a revision (`0.1.0`) is
+  refused before anything is written, and the supplied value is never rewritten.
+  This is M11.2 Gate D2.1 and policy rule 1 of
+  `nexus/research/phase-2b.4/M11_0_RELEASE_ENGINEERING_AUDIT.md`.
 - `0.1.0-4` is refused unless `--allow-historical` is given. Do not pass that
   flag for a new build.
 - An existing `.deb` in the output directory is refused unless `--overwrite`
@@ -64,9 +71,11 @@ packaging/release/build-release.sh --version 0.1.0-5 --tag v0.1.0-5 \
 The directory `target/provenance/<version>/` then holds the executable, the
 `.deb`, `provenance.txt` and `SHA256SUMS`, and the script verifies them before
 it exits. Release mode needs a clean index and worktree, an explicit
-`--tag` that is annotated and peels to `HEAD`, and a compiler that matches
-`rust-toolchain.toml`. It refuses version `0.1.0-4`, the published historical
-candidate, and it never creates or moves a tag. `--test-mode` builds a local
+`--tag` that is annotated and peels to `HEAD`, a compiler that matches
+`rust-toolchain.toml`, and a version that starts with the `Cargo.toml` source
+version (the same rule as `build-deb.sh`, and it is checked before any
+repository query, output path or build). It refuses version `0.1.0-4`, the
+published historical candidate, and it never creates or moves a tag. `--test-mode` builds a local
 experiment from an uncommitted tree and marks the record `source-clean: no`,
 `release-candidate: no`; `nexus-provenance verify --require-release` rejects
 such a record.

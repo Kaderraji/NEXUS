@@ -58,7 +58,7 @@ single-line and are stripped of surrounding spaces.
 | 2 | `provenance-format` | `nexus-build-provenance` |
 | 3 | `project` | `nexus-desktop` |
 | 4 | `package` | Debian package name |
-| 5 | `version` | release version, for example `0.1.0-5` |
+| 5 | `version` | release version, for example `0.1.0-5`. It must be the `Cargo.toml` `[package]` version plus a Debian revision; both build entry points refuse anything else (Gate D2.1) |
 | 6 | `architecture` | Debian architecture, for example `amd64` |
 | 7 | `source-commit` | full Git commit SHA-1/SHA-256 of `HEAD` at build time |
 | 8 | `source-tree` | full Git tree object ID of that commit |
