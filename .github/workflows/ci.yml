@@ -288,12 +288,80 @@ jobs:
         run: |
           set -euo pipefail
           export DISPLAY=:99
-          Xvfb :99 -screen 0 1280x800x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 &
-          eval "$(dbus-launch --sh-syntax)"
-          openbox > "$RUNNER_TEMP/openbox.log" 2>&1 &
-          sleep 3
-          xdotool getdisplaygeometry
+          xvfb_log="$RUNNER_TEMP/xvfb.log"
+          openbox_log="$RUNNER_TEMP/openbox.log"
           log="$RUNNER_TEMP/nexus-launch.log"
+
+          Xvfb :99 -screen 0 1280x800x24 > "$xvfb_log" 2>&1 &
+          xvfb_pid=$!
+
+          # Wait for the X server to accept connections before starting the
+          # window manager. Openbox exits at once when it cannot connect, and
+          # then no EWMH properties appear on the root window.
+          display_ready=0
+          for _ in $(seq 1 60); do
+            if xdotool getdisplaygeometry > /dev/null 2>&1; then display_ready=1; break; fi
+            kill -0 "$xvfb_pid" 2>/dev/null || break
+            sleep 0.5
+          done
+          if [ "$display_ready" -ne 1 ]; then
+            {
+              echo "Xvfb did not become ready on $DISPLAY"
+              cat "$xvfb_log" || true
+            } >&2
+            exit 1
+          fi
+          xdotool getdisplaygeometry
+
+          eval "$(dbus-launch --sh-syntax)"
+
+          # The temporary directory is not uploaded, so the window-manager log
+          # must also appear in the step log.
+          openbox > >(tee "$openbox_log") 2>&1 &
+          wm_pid=$!
+
+          # Bounded wait for EWMH readiness on the same DISPLAY that wmctrl
+          # uses. xprop exits 0 even when a property is absent, so the output
+          # text is checked.
+          wm_ready=0
+          wm_deadline=$((SECONDS + 30))
+          while [ "$SECONDS" -lt "$wm_deadline" ]; do
+            if ! kill -0 "$wm_pid" 2>/dev/null; then
+              echo "openbox exited before it published its window-manager properties" >&2
+              break
+            fi
+            wm_check="$(xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null || true)"
+            client_list="$(xprop -root _NET_CLIENT_LIST 2>/dev/null || true)"
+            supported="$(xprop -root _NET_SUPPORTED 2>/dev/null || true)"
+            if grep -q 'window id # 0x' <<< "$wm_check" &&
+               grep -q 'WINDOW' <<< "$client_list" &&
+               grep -qE '(^|[ ,])_NET_CLIENT_LIST([ ,]|$)' <<< "$supported"; then
+              wm_ready=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$wm_ready" -ne 1 ]; then
+            {
+              echo "the window manager did not become EWMH-ready on $DISPLAY within 30 s"
+              echo "DISPLAY=$DISPLAY"
+              if kill -0 "$wm_pid" 2>/dev/null; then
+                echo "openbox process $wm_pid is alive"
+                ps -o pid,ppid,stat,etime,cmd -p "$wm_pid" || true
+              else
+                echo "openbox process $wm_pid is not running"
+              fi
+              echo "--- openbox log ---"
+              cat "$openbox_log" || true
+              echo "--- root window properties ---"
+              xprop -root || true
+              echo "--- xvfb log ---"
+              cat "$xvfb_log" || true
+            } >&2
+            exit 1
+          fi
+          echo "window manager ready: ${wm_check#*# }"
+
           nexus > "$log" 2>&1 &
           app=$!
           ready=0
@@ -309,6 +377,23 @@ jobs:
           fi
           grep 'NEXUS starting' "$log"
           grep 'database ready' "$log"
+
+          # Bounded wait for the managed window before the close request.
+          window=0
+          for _ in $(seq 1 30); do
+            clients="$(wmctrl -l 2>/dev/null || true)"
+            if grep -q 'NEXUS' <<< "$clients"; then window=1; break; fi
+            kill -0 "$app" 2>/dev/null || break
+            sleep 1
+          done
+          if [ "$window" -ne 1 ]; then
+            {
+              echo "the NEXUS window did not appear in the window-manager client list"
+              wmctrl -l || true
+              cat "$log" || true
+            } >&2
+            exit 1
+          fi
           wmctrl -l
           wmctrl -c 'NEXUS'
           for _ in $(seq 1 30); do
