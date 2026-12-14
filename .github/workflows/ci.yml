@@ -1,8 +1,10 @@
-# NEXUS continuous integration — first slice (M11.2 / M11.3 Gate B).
+# NEXUS continuous integration (M11.2 / M11.3 Gate B, extended in M11.4B.2C
+# and M11.4F.3).
 #
-# Three independent jobs on an explicit Ubuntu 26.04 image: lint, unit tests and
-# the release-tooling suites. There is no graphical job, no Noble job, no
-# artifact upload, no cache, no secret and no publication step.
+# Independent jobs on explicit Ubuntu images: lint, unit tests, release tooling,
+# the WebKit graphical suite on a headless display, and the Ubuntu 24.04 (Noble)
+# compatibility job. There is no artifact upload, no cache, no secret and no
+# publication step.
 #
 # Security contract:
 #   * read-only GITHUB_TOKEN; no job overrides it;
@@ -418,3 +420,216 @@ jobs:
             exit 1
           fi
           echo "clean startup and clean shutdown on Noble"
+
+  # ---------------------------------------------------------------------------
+  # The WebKit graphical integration suite: 37 tests that create real GTK
+  # windows and real WebKitGTK web views. They are not part of `cargo test`: the
+  # binary uses `harness = false` and prints a skip line unless it is given
+  # `--ignored`.
+  #
+  # The environment is the one rehearsed in M11.4F.2: one Xvfb at 1280x800x24, no
+  # window manager, no desktop session and no session bus. The suite needs none
+  # of them, and a session bus with portal services delayed Chrome's first page
+  # load past the tests' 20 s budget, so no bus is started here either.
+  #
+  # A zero exit status is not enough on its own. The binary exits 0 after
+  # printing a skip line when `--ignored` is missing, so the step also requires
+  # exactly 37 started tests and the exact summary line `37 test(s) passed`.
+  # ---------------------------------------------------------------------------
+  graphical-webkit:
+    name: graphical-webkit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      # The runner image provides xvfb already. It does not provide the GTK,
+      # libadwaita and WebKitGTK development packages this suite must compile
+      # against, nor `xdpyinfo`, which proves the display is ready.
+      - name: Install GTK, libadwaita, WebKitGTK and headless-display packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev \
+            libsqlite3-dev \
+            libx11-dev \
+            pkg-config \
+            x11-utils \
+            fonts-dejavu-core
+
+      - name: Install Rust 1.93.1
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup run 1.93.1 rustc --version
+
+      - name: Assert the pinned toolchain is in use
+        working-directory: nexus
+        run: |
+          rustc --version
+          cargo --version
+          rustc --version | grep -q '^rustc 1\.93\.1 ' || {
+            echo "the pinned toolchain 1.93.1 is not selected" >&2
+            exit 1
+          }
+
+      - name: Run the WebKit graphical suite under Xvfb
+        working-directory: nexus
+        run: |
+          set -euo pipefail
+
+          export DISPLAY=:99
+          export WEBKIT_DISABLE_DMABUF_RENDERER=1
+          # No desktop session bus: a portal-equipped bus delays the first page
+          # load past the suite's 20 s budget (M11.4F.2).
+          unset DBUS_SESSION_BUS_ADDRESS
+
+          suite_log="$RUNNER_TEMP/webkit-graphical.log"
+          xvfb_log="$RUNNER_TEMP/xvfb-webkit.log"
+          baseline="$RUNNER_TEMP/webkit-baseline.txt"
+          # The suite's fixtures live in /tmp/nexus-2b2-<label>-<uuid>; that path is
+          # the primary way to recognise a process this job started. The names are
+          # a secondary signal and are only reported for processes that were not
+          # running before Xvfb started.
+          profile_prefix="/tmp/nexus-2b2"
+
+          # One pass over /proc. `comm` is the kernel's own name for the
+          # executable and is truncated to 15 characters, so the match uses the
+          # stable prefix. The test binary must also resolve, through its
+          # executable path or its command line, to this suite; a WebKit child
+          # process is recognised by its own kernel name and by being newer than
+          # the baseline snapshot.
+          probe() {
+            for entry in /proc/[0-9]*; do
+              pid="${entry#/proc/}"
+              [ "$pid" = "$$" ] && continue
+              [ "$pid" = "$PPID" ] && continue
+              comm="$(cat "$entry/comm" 2>/dev/null)" || continue
+              [ -n "$comm" ] || continue
+              case "$comm" in
+                webkit_graphic*)
+                  exe="$(readlink "$entry/exe" 2>/dev/null)" || exe=""
+                  cmdline="$({ tr '\0' ' ' < "$entry/cmdline"; } 2>/dev/null)" || true
+                  case "$exe $cmdline" in
+                    *webkit_graphical*|*"$profile_prefix"-*) printf '%s %s %s\n' "$pid" "$comm" "$exe" ;;
+                  esac
+                  ;;
+                WebKitWebProc*|WebKitNetwork*)
+                  printf '%s %s\n' "$pid" "$comm"
+                  ;;
+              esac
+            done
+          }
+
+          new_processes() {
+            probe | while read -r pid detail; do
+              if ! grep -qx "$pid" "$baseline"; then
+                printf '%s %s\n' "$pid" "$detail"
+              fi
+            done
+          }
+
+          xvfb_pid=""
+          cleanup() {
+            status=$?
+            set +e
+            if [ -n "$xvfb_pid" ] && kill -0 "$xvfb_pid" 2>/dev/null; then
+              kill "$xvfb_pid" 2>/dev/null
+              for _ in $(seq 1 40); do
+                kill -0 "$xvfb_pid" 2>/dev/null || break
+                sleep 0.25
+              done
+              kill -9 "$xvfb_pid" 2>/dev/null
+            fi
+            if [ -n "$xvfb_pid" ] && kill -0 "$xvfb_pid" 2>/dev/null; then
+              echo "cleanup: Xvfb $xvfb_pid did not stop" >&2
+              echo "--- Xvfb log ---" >&2
+              cat "$xvfb_log" >&2 || true
+              exit 1
+            fi
+            # A WebKit process can take a moment to leave after its test ends, so
+            # the check is bounded instead of instant. After ten probes (about
+            # 5 s) a survivor is a real survivor.
+            survivors=""
+            for _ in $(seq 1 10); do
+              survivors="$(new_processes)"
+              [ -z "$survivors" ] && break
+              sleep 0.5
+            done
+            if [ -n "$survivors" ]; then
+              {
+                echo "cleanup: processes started by this job survived:"
+                printf '%s\n' "$survivors"
+              } >&2
+              exit 1
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+
+          probe | awk '{print $1}' | sort -u > "$baseline" || true
+
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp > "$xvfb_log" 2>&1 &
+          xvfb_pid=$!
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if xdpyinfo > /dev/null 2>&1; then ready=1; break; fi
+            if ! kill -0 "$xvfb_pid" 2>/dev/null; then
+              echo "Xvfb exited before the display became ready" >&2
+              cat "$xvfb_log" >&2 || true
+              exit 1
+            fi
+            sleep 0.5
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "the display on $DISPLAY did not become ready within 30 s" >&2
+            echo "--- Xvfb log ---" >&2
+            cat "$xvfb_log" >&2 || true
+            exit 1
+          fi
+          xdpyinfo | grep -E 'dimensions|number of screens'
+
+          started_at=$SECONDS
+          set +e
+          cargo test --locked --test webkit_graphical -- --ignored --test-threads=1 2>&1 | tee "$suite_log"
+          suite_status=${PIPESTATUS[0]}
+          set -e
+          elapsed=$((SECONDS - started_at))
+          echo "suite exit status: $suite_status, suite duration: ${elapsed}s"
+
+          if [ "$suite_status" -ne 0 ]; then
+            echo "the WebKit graphical suite exited with $suite_status" >&2
+            exit 1
+          fi
+
+          # The harness prints this line and exits 0 when `--ignored` is absent.
+          if grep -q 'graphical tests skipped' "$suite_log"; then
+            echo "the suite printed its skip line; --ignored did not take effect" >&2
+            exit 1
+          fi
+
+          if grep -q 'FAILED' "$suite_log"; then
+            echo "at least one WebKit graphical test reported FAILED" >&2
+            grep -n 'FAILED' "$suite_log" >&2 || true
+            exit 1
+          fi
+
+          started=$(grep -c '^test ' "$suite_log" || true)
+          if [ "$started" -ne 37 ]; then
+            echo "expected 37 WebKit graphical tests to start, saw $started" >&2
+            grep '^test ' "$suite_log" >&2 || true
+            exit 1
+          fi
+
+          if ! grep -Fqx '37 test(s) passed' "$suite_log"; then
+            echo "the suite did not report the exact summary '37 test(s) passed'" >&2
+            tail -n 40 "$suite_log" >&2 || true
+            exit 1
+          fi
+
+          echo "WebKit graphical suite: 37 of 37 passed in ${elapsed}s"
