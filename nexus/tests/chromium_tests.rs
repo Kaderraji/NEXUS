@@ -10,46 +10,186 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use nexus::chromium::{
-    discovery, launch_args, process, Brand, ChromiumProfile, DiscoveryError, Search,
+    discovery, launch_args, process, Brand, ChromiumProfile, DiscoveryError, InstalledBrowser,
+    Search,
 };
 use nexus::models::app::BrowserEngine;
 use nexus::webkit::ProfileStorage;
 
+/// The discovery contract every installed browser must satisfy.
+fn assert_browser_contract(brand: Brand, found: &InstalledBrowser) {
+    assert_eq!(found.brand, brand);
+    assert!(
+        found.executable.is_absolute(),
+        "the launch path must be absolute: {}",
+        found.executable.display()
+    );
+    assert!(
+        found.executable.is_file(),
+        "the launch path must exist: {}",
+        found.executable.display()
+    );
+    assert!(
+        found.canonical.is_absolute() && found.canonical.exists(),
+        "the canonical path must resolve: {}",
+        found.canonical.display()
+    );
+    assert!(
+        found.version.split('.').all(|part| !part.is_empty()),
+        "unexpected version {}",
+        found.version
+    );
+    assert!(
+        found.version.chars().any(|c| c.is_ascii_digit()),
+        "unexpected version {}",
+        found.version
+    );
+}
+
+/// Discovers `brand` and checks the contract.
+///
+/// `Ok(None)` means one thing only: no candidate for `brand` exists anywhere in
+/// `search`, so the browser is not installed. Every other error — an unusable
+/// executable, a failed version probe, a wrapper that reports another product —
+/// is returned, so a genuine discovery failure can never become a skip.
+fn check_installed(
+    brand: Brand,
+    search: &Search,
+) -> Result<Option<InstalledBrowser>, DiscoveryError> {
+    match discovery::discover_in(brand, search) {
+        Ok(found) => {
+            assert_browser_contract(brand, &found);
+            Ok(Some(found))
+        }
+        Err(DiscoveryError::NotFound(missing)) if missing == brand => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Chrome is the required browser for this suite: the default-selection and
+/// recorded-browser tests launch it. Its absence therefore fails, so a host
+/// with no supported browser cannot report success.
+fn check_required_browser(brand: Brand, search: &Search) {
+    match check_installed(brand, search) {
+        Ok(Some(_)) => {}
+        Ok(None) => panic!(
+            "{} The {} discovery check fails instead of skipping, because this suite launches it",
+            DiscoveryError::NotFound(brand).describe(search),
+            brand.label()
+        ),
+        Err(error) => panic!("{}: {error}", error.describe(search)),
+    }
+}
+
+/// Brave is optional on a host: GitHub's `ubuntu-26.04` runner installs Chrome
+/// but not Brave. Only a genuinely absent Brave is skipped, and the reason is
+/// printed. An installed Brave that cannot be discovered still fails.
+fn check_optional_browser(brand: Brand, search: &Search) {
+    match check_installed(brand, search) {
+        Ok(Some(_)) => {}
+        Ok(None) => println!(
+            "chromium_tests: SKIP {} discovery: {}",
+            brand.label(),
+            DiscoveryError::NotFound(brand).describe(search)
+        ),
+        Err(error) => panic!("{}: {error}", error.describe(search)),
+    }
+}
+
 #[test]
-fn both_supported_browsers_are_discovered_on_this_host() {
-    let search = Search::from_environment();
-    for brand in Brand::ALL {
-        let found = discovery::discover_in(brand, &search)
-            .unwrap_or_else(|error| panic!("{}: {error}", error.describe(&search)));
-        assert_eq!(found.brand, brand);
+fn chrome_is_discovered_on_this_host() {
+    check_required_browser(Brand::Chrome, &Search::from_environment());
+}
+
+#[test]
+fn brave_is_discovered_when_installed() {
+    check_optional_browser(Brand::Brave, &Search::from_environment());
+}
+
+/// Writes an executable stub that answers `--version` with `line`.
+fn stub(dir: &Path, name: &str, line: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The skip decision is deterministic and does not depend on this host.
+#[test]
+fn the_skip_decision_separates_an_absent_browser_from_a_broken_one() {
+    // Chrome and Brave installed: both are discovered through one code path.
+    let both = common::temp_root("chromium-both");
+    stub(&both, "google-chrome", "Google Chrome 1.2.3.4");
+    stub(&both, "brave-browser", "Brave Browser 1.2.3.4");
+    let search = Search::new(vec![both.clone()]);
+    assert!(check_installed(Brand::Chrome, &search).unwrap().is_some());
+    assert!(check_installed(Brand::Brave, &search).unwrap().is_some());
+
+    // Chrome only: Brave is absent, the one case that may skip. Chrome still runs.
+    let chrome_only = common::temp_root("chromium-chrome-only");
+    stub(&chrome_only, "google-chrome", "Google Chrome 1.2.3.4");
+    let search = Search::new(vec![chrome_only.clone()]);
+    assert!(check_installed(Brand::Chrome, &search).unwrap().is_some());
+    assert!(check_installed(Brand::Brave, &search).unwrap().is_none());
+
+    // Brave only: Chrome is absent, which its test turns into a failure.
+    let brave_only = common::temp_root("chromium-brave-only");
+    stub(&brave_only, "brave-browser", "Brave Browser 1.2.3.4");
+    let search = Search::new(vec![brave_only.clone()]);
+    assert!(check_installed(Brand::Brave, &search).unwrap().is_some());
+    assert!(check_installed(Brand::Chrome, &search).unwrap().is_none());
+
+    // Neither browser: both are absent, which is never a passing host.
+    let empty = common::temp_root("chromium-neither");
+    let search = Search::new(vec![empty.clone()]);
+    assert!(check_installed(Brand::Chrome, &search).unwrap().is_none());
+    assert!(check_installed(Brand::Brave, &search).unwrap().is_none());
+
+    // The same two results drive the test bodies: the optional check prints a
+    // skip reason and returns, the required check panics.
+    check_optional_browser(Brand::Brave, &Search::new(vec![chrome_only.clone()]));
+    for absent in [&brave_only, &empty] {
         assert!(
-            found.executable.is_absolute(),
-            "the launch path must be absolute: {}",
-            found.executable.display()
-        );
-        assert!(
-            found.executable.is_file(),
-            "the launch path must exist: {}",
-            found.executable.display()
-        );
-        assert!(
-            found.canonical.is_absolute() && found.canonical.exists(),
-            "the canonical path must resolve: {}",
-            found.canonical.display()
-        );
-        assert!(
-            found.version.split('.').all(|part| !part.is_empty()),
-            "unexpected version {}",
-            found.version
-        );
-        assert!(
-            found.version.chars().any(|c| c.is_ascii_digit()),
-            "unexpected version {}",
-            found.version
+            std::panic::catch_unwind(|| {
+                check_required_browser(Brand::Chrome, &Search::new(vec![absent.clone()]))
+            })
+            .is_err(),
+            "a host without Chrome must fail, not pass"
         );
     }
+
+    for dir in [both, chrome_only, brave_only, empty] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// An installed browser with the wrong identity is a failure, never a skip.
+#[test]
+fn a_misreported_browser_is_a_failure_not_a_skip() {
+    let dir = common::temp_root("chromium-swapped");
+    stub(&dir, "google-chrome", "Brave Browser 1.2.3.4");
+    stub(&dir, "brave-browser", "Google Chrome 1.2.3.4");
+    let search = Search::new(vec![dir.clone()]);
+
+    assert!(
+        matches!(
+            check_installed(Brand::Chrome, &search),
+            Err(DiscoveryError::WrongBrowser { .. })
+        ),
+        "a Chrome path that reports Brave must fail, not skip"
+    );
+    assert!(
+        matches!(
+            check_installed(Brand::Brave, &search),
+            Err(DiscoveryError::WrongBrowser { .. })
+        ),
+        "a Brave path that reports Chrome must fail, not skip"
+    );
+
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
