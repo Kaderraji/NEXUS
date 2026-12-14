@@ -85,7 +85,7 @@ jobs:
         run: make lint
 
   # ---------------------------------------------------------------------------
-  # The existing headless test suite: 230 tests from `cargo test --locked` in
+  # The existing headless test suite: 233 tests from `cargo test --locked` in
   # `nexus/`. The two graphical suites are `harness = false` and print a skip
   # message without a display; they are not run here.
   # ---------------------------------------------------------------------------
@@ -127,7 +127,8 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # The release-tooling suites: provenance (61), release entry point (44) and
-  # package builder (56 pass, 1 skip when no non-English locale is installed).
+  # package builder (55 pass, 2 skipped on this runner: package identity across
+  # filesystems and no non-English locale). 160 assertions pass in total.
   # They build only a disposable toy crate; no project artifact is produced.
   # ---------------------------------------------------------------------------
   packaging:
