@@ -444,7 +444,13 @@ mod tests {
     #[test]
     fn an_absent_pid_is_verified_dead_but_a_listing_failure_is_not_death() {
         // No such process: absence, not uncertainty.
-        assert_eq!(liveness(&ProcessIdentity { pid: 0, start_ticks: 1 }), Liveness::Dead);
+        assert_eq!(
+            liveness(&ProcessIdentity {
+                pid: 0,
+                start_ticks: 1
+            }),
+            Liveness::Dead
+        );
         // A complete enumeration is the only claim of completeness the probe
         // may make; the synthetic view is not used for it.
         assert!(enumerate_checked().is_ok());

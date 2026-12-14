@@ -130,25 +130,40 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observation {
     /// Chromium launch outcome. `windows == 0` is not evidence of anything.
-    LaunchAccepted { windows: usize },
+    LaunchAccepted {
+        windows: usize,
+    },
     /// `alive` records whether the failed launch left a process running. The
     /// coordinator never kills it.
-    LaunchFailed { reason: String, alive: bool },
-    WindowAttributed { windows: usize },
+    LaunchFailed {
+        reason: String,
+        alive: bool,
+    },
+    WindowAttributed {
+        windows: usize,
+    },
     WindowGone,
     /// Process exit (Chromium) or web-process end (WebKit).
-    RuntimeEnded { clean: Option<bool> },
+    RuntimeEnded {
+        clean: Option<bool>,
+    },
     /// WebKit only.
-    LoadFinished { url_ok: bool },
+    LoadFinished {
+        url_ok: bool,
+    },
     /// WebKit only.
-    LoadFailed { message: String },
+    LoadFailed {
+        message: String,
+    },
     /// WebKit only: the download that took over a launch navigation ended.
     ///
     /// This is the only observation that can complete a launch whose page was
     /// replaced by a download. `saved` is true only when the file was
     /// published, so a failed or cancelled transfer can never be read as a
     /// completed launch.
-    DownloadOutcome { saved: bool },
+    DownloadOutcome {
+        saved: bool,
+    },
     /// WebKit only: the adapter closed the window and destroyed the embedded
     /// runtime on purpose. This is not a web-process observation and never
     /// means the same thing as Chromium's `WindowGone` (runtime still alive).
@@ -888,7 +903,9 @@ fn decide_observed(state: AppState, engine: Engine, observation: &Observation) -
                         step(AppState::Unloading, "the runtime exited cleanly"),
                         step(AppState::Unloaded, "the runtime is gone"),
                     ]),
-                    Some(false) => recorded(vec![step(AppState::Crashed, "the runtime exited abruptly")]),
+                    Some(false) => {
+                        recorded(vec![step(AppState::Crashed, "the runtime exited abruptly")])
+                    }
                     None => unclassified_end(),
                 },
             },
@@ -1230,9 +1247,11 @@ mod tests {
     fn assert_sequence_is_valid(from: AppState, decision: &Decision) {
         let mut previous = from;
         for transition in &decision.transitions {
-            previous.check_transition(transition.to).unwrap_or_else(|error| {
-                panic!("invalid step {previous:?} -> {:?}: {error}", transition.to)
-            });
+            previous
+                .check_transition(transition.to)
+                .unwrap_or_else(|error| {
+                    panic!("invalid step {previous:?} -> {:?}: {error}", transition.to)
+                });
             previous = transition.to;
         }
     }
@@ -1294,10 +1313,9 @@ mod tests {
                         "reconcile {state:?}/{presence:?} must never spawn"
                     );
                     assert!(
-                        !states(&decision).iter().any(|to| matches!(
-                            to,
-                            AppState::Launching | AppState::Recovering
-                        )),
+                        !states(&decision)
+                            .iter()
+                            .any(|to| matches!(to, AppState::Launching | AppState::Recovering)),
                         "reconcile {state:?}/{presence:?} recorded a launch: {decision:?}"
                     );
                 }
@@ -1318,7 +1336,11 @@ mod tests {
 
         // Rows that start fresh work.
         assert_eq!(
-            states(&decide(AppState::Installed, webkit, &open(Presence::NoRuntime))),
+            states(&decide(
+                AppState::Installed,
+                webkit,
+                &open(Presence::NoRuntime)
+            )),
             vec![AppState::Launching]
         );
         assert_eq!(
@@ -1351,11 +1373,7 @@ mod tests {
         // A positively attributed runtime that outlived a terminal row is ours:
         // re-bind it without spawning or killing anything (M3.1 §5.5).
         for state in [AppState::Unloaded, AppState::Error] {
-            let rebound = decide(
-                state,
-                chromium,
-                &open(Presence::LiveWindow { windows: 1 }),
-            );
+            let rebound = decide(state, chromium, &open(Presence::LiveWindow { windows: 1 }));
             assert_eq!(
                 states(&rebound),
                 vec![AppState::Launching, AppState::Active]
@@ -1389,7 +1407,11 @@ mod tests {
 
         // Crash and recovery.
         assert_eq!(
-            states(&decide(AppState::Crashed, chromium, &open(Presence::NoRuntime))),
+            states(&decide(
+                AppState::Crashed,
+                chromium,
+                &open(Presence::NoRuntime)
+            )),
             vec![AppState::Recovering]
         );
         assert_eq!(
@@ -1423,11 +1445,7 @@ mod tests {
         );
 
         // A stale launching row.
-        let stale = decide(
-            AppState::Launching,
-            chromium,
-            &open(Presence::NoRuntime),
-        );
+        let stale = decide(AppState::Launching, chromium, &open(Presence::NoRuntime));
         assert_eq!(states(&stale), vec![AppState::Error]);
         assert_eq!(stale.intent, Intent::None);
         assert_eq!(stale.problem.unwrap().title, STALE_LAUNCH);
@@ -1484,11 +1502,7 @@ mod tests {
 
         // Unknown evidence writes nothing.
         for state in [AppState::Active, AppState::Idle, AppState::Launching] {
-            let unknown = decide(
-                state,
-                chromium,
-                &open(Presence::Gone { clean: None }),
-            );
+            let unknown = decide(state, chromium, &open(Presence::Gone { clean: None }));
             assert!(unknown.transitions.is_empty());
             assert_eq!(unknown.problem.unwrap().title, UNAVAILABLE_EVIDENCE);
         }
@@ -1607,13 +1621,11 @@ mod tests {
             )),
             vec![AppState::Idle]
         );
-        assert!(decide(
-            AppState::Idle,
-            chromium,
-            &observed(Observation::WindowGone)
-        )
-        .transitions
-        .is_empty());
+        assert!(
+            decide(AppState::Idle, chromium, &observed(Observation::WindowGone))
+                .transitions
+                .is_empty()
+        );
         assert_eq!(
             states(&decide(
                 AppState::Idle,
@@ -1624,9 +1636,11 @@ mod tests {
         );
 
         // WebKit window callbacks are not runtime-destruction evidence.
-        assert!(decide(AppState::Active, webkit, &observed(Observation::WindowGone))
-            .transitions
-            .is_empty());
+        assert!(
+            decide(AppState::Active, webkit, &observed(Observation::WindowGone))
+                .transitions
+                .is_empty()
+        );
 
         // An explicit WebKit close is not a `WindowGone`; it destroys the
         // embedded runtime, so it records the clean end -- or a failed launch
@@ -1793,11 +1807,7 @@ mod tests {
         );
         // Rows that claim no runtime are not probed.
         assert_eq!(
-            decide(
-                AppState::Crashed,
-                chromium,
-                &reconcile(Presence::NoRuntime)
-            ),
+            decide(AppState::Crashed, chromium, &reconcile(Presence::NoRuntime)),
             nothing()
         );
     }
@@ -1810,10 +1820,14 @@ mod tests {
         for state in AppState::ALL {
             for engine in ENGINES {
                 for presence in presences() {
-                    let _ = decide(state, engine, &Trigger::Request {
-                        request: Request::Open,
-                        presence,
-                    });
+                    let _ = decide(
+                        state,
+                        engine,
+                        &Trigger::Request {
+                            request: Request::Open,
+                            presence,
+                        },
+                    );
                     let _ = decide(state, engine, &Trigger::Reconcile { presence });
                 }
             }
@@ -2031,14 +2045,22 @@ mod tests {
         for state in AppState::ALL {
             for observation in &chromium_only {
                 assert_eq!(
-                    decide(state, Engine::WebKit, &Trigger::Observed(observation.clone())),
+                    decide(
+                        state,
+                        Engine::WebKit,
+                        &Trigger::Observed(observation.clone())
+                    ),
                     nothing(),
                     "WebKit cannot observe {observation:?} from {state:?}"
                 );
             }
             for observation in &webkit_only {
                 assert_eq!(
-                    decide(state, Engine::Chromium, &Trigger::Observed(observation.clone())),
+                    decide(
+                        state,
+                        Engine::Chromium,
+                        &Trigger::Observed(observation.clone())
+                    ),
                     nothing(),
                     "Chromium cannot observe {observation:?} from {state:?}"
                 );
@@ -2066,7 +2088,12 @@ mod tests {
 
         // The mirror: Chromium's window loss is not a WebKit close.
         let error = coordinator
-            .observe(&token, AppState::Active, Engine::WebKit, &Observation::WindowGone)
+            .observe(
+                &token,
+                AppState::Active,
+                Engine::WebKit,
+                &Observation::WindowGone,
+            )
             .unwrap_err();
         assert!(matches!(error, NexusError::UnsupportedObservation { .. }));
         assert_eq!(coordinator.allocated_generations(), 1);
@@ -2078,9 +2105,7 @@ mod tests {
                 &token,
                 AppState::Error,
                 Engine::Chromium,
-                &Observation::RuntimeEnded {
-                    clean: Some(false),
-                },
+                &Observation::RuntimeEnded { clean: Some(false) },
             )
             .unwrap_err();
         assert!(matches!(error, NexusError::StaleRuntimeToken { .. }));
@@ -2464,7 +2489,10 @@ mod tests {
                 &Observation::WindowClosed,
             )
             .unwrap();
-        assert_eq!(states(&closed), vec![AppState::Unloading, AppState::Unloaded]);
+        assert_eq!(
+            states(&closed),
+            vec![AppState::Unloading, AppState::Unloaded]
+        );
         let steps: Vec<(AppState, Option<&str>)> = closed
             .transitions
             .iter()

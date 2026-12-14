@@ -259,7 +259,9 @@ pub fn build(
             // plan in this table.
             let request = match surface.context.registry.borrow().state(surface.config.id) {
                 Ok(AppState::Crashed) => Some(Request::Recover),
-                Ok(AppState::Installed | AppState::Unloaded | AppState::Error) => Some(Request::Open),
+                Ok(AppState::Installed | AppState::Unloaded | AppState::Error) => {
+                    Some(Request::Open)
+                }
                 _ => None,
             };
             if let Some(request) = request {
@@ -382,12 +384,7 @@ fn start_runtime(surface: &Rc<Surface>, token: RuntimeToken) {
     // The URL may have been edited while the window was open (the Retry flow
     // fixes a wrong URL), so the registry is the source of truth, not the copy
     // this window was built with.
-    let app = match surface
-        .context
-        .registry
-        .borrow()
-        .require_app(app_id)
-    {
+    let app = match surface.context.registry.borrow().require_app(app_id) {
         Ok(app) => app,
         Err(error) => {
             tracing::error!(%error, app = %app_id, "cannot re-read the application");
@@ -563,9 +560,7 @@ fn handle_event(surface: &Rc<Surface>, token: RuntimeToken, event: WebEvent) {
             observe(
                 surface,
                 token,
-                Observation::RuntimeEnded {
-                    clean: Some(false),
-                },
+                Observation::RuntimeEnded { clean: Some(false) },
             );
             show_status(
                 surface,
@@ -608,7 +603,11 @@ fn handle_event(surface: &Rc<Surface>, token: RuntimeToken, event: WebEvent) {
                 banner.set_title(&format!("Download failed: {message}"));
                 banner.set_revealed(true);
             }
-            observe(surface, token, Observation::DownloadOutcome { saved: false });
+            observe(
+                surface,
+                token,
+                Observation::DownloadOutcome { saved: false },
+            );
         }
         WebEvent::NavigationBlocked { .. } => {}
     }
@@ -645,12 +644,12 @@ fn observe(surface: &Rc<Surface>, token: RuntimeToken, observation: Observation)
             return;
         }
     };
-    let decision = match surface
-        .context
-        .webkit_coordinator
-        .borrow()
-        .observe(&token, state, Engine::WebKit, &observation)
-    {
+    let decision = match surface.context.webkit_coordinator.borrow().observe(
+        &token,
+        state,
+        Engine::WebKit,
+        &observation,
+    ) {
         Ok(decision) => decision,
         Err(NexusError::StaleRuntimeToken { .. }) => {
             tracing::debug!(
@@ -712,11 +711,7 @@ fn observe(surface: &Rc<Surface>, token: RuntimeToken, observation: Observation)
 /// when the synchronous build failed, so the current row is `Launching` or
 /// `Recovering`; the table records `Error` there.
 fn record_runtime_end(surface: &Rc<Surface>, token: RuntimeToken) {
-    observe(
-        surface,
-        token,
-        Observation::RuntimeEnded { clean: None },
-    );
+    observe(surface, token, Observation::RuntimeEnded { clean: None });
 }
 
 fn steps_of(decision: &Decision) -> Vec<(AppState, Option<&str>)> {

@@ -1136,11 +1136,7 @@ fn reopening_a_stale_active_row_records_the_end_and_reuses_the_profile() {
         .borrow()
         .current_token(app.id)
         .expect("the reopened runtime has a token");
-    assert!(home
-        .context
-        .webkit_coordinator
-        .borrow()
-        .is_current(&first));
+    assert!(home.context.webkit_coordinator.borrow().is_current(&first));
 
     window.close();
     assert!(pump_until(Duration::from_secs(10), || home.state(app.id)
@@ -1222,11 +1218,7 @@ fn closing_the_window_during_recovery_records_error_and_retires_the_token() {
         .borrow()
         .current_token(app.id)
         .expect("the recovery has a token");
-    assert!(home
-        .context
-        .webkit_coordinator
-        .borrow()
-        .is_current(&token));
+    assert!(home.context.webkit_coordinator.borrow().is_current(&token));
 
     window.close();
     assert!(
@@ -1375,7 +1367,10 @@ fn a_main_frame_failure_on_a_live_runtime_keeps_the_view_and_recovers() {
         "a navigation failure must not create a second WebView"
     );
     assert_eq!(
-        home.context.webkit_coordinator.borrow().current_token(app.id),
+        home.context
+            .webkit_coordinator
+            .borrow()
+            .current_token(app.id),
         Some(token),
         "the live runtime and its generation are unchanged"
     );
@@ -1408,13 +1403,18 @@ fn a_main_frame_failure_on_a_live_runtime_keeps_the_view_and_recovers() {
         "recovery must reuse the one runtime"
     );
     assert_eq!(
-        home.context.webkit_coordinator.borrow().current_token(app.id),
+        home.context
+            .webkit_coordinator
+            .borrow()
+            .current_token(app.id),
         Some(token),
         "recovery is a navigation, not a rebuilt generation"
     );
     let history = history_states(&home, app.id);
     assert!(
-        !history.iter().any(|state| state == "crashed" || state == "error"),
+        !history
+            .iter()
+            .any(|state| state == "crashed" || state == "error"),
         "a load failure must not be recorded as an ended runtime: {history:?}"
     );
 
@@ -2222,7 +2222,10 @@ fn d_a_failed_transfer_removes_its_partial_file() {
         failure.contains("incomplete"),
         "a truncated body was not reported as incomplete: {failure}"
     );
-    assert!(saved_files(&events).is_empty(), "a broken transfer was saved");
+    assert!(
+        saved_files(&events).is_empty(),
+        "a broken transfer was saved"
+    );
     // The failure is reported before cleanup finishes; wait for the result
     // instead of checking the directory immediately.
     assert!(
@@ -2405,9 +2408,7 @@ fn e_cancellation_racing_with_completion_never_publishes_a_partial_file() {
             .load(&server.url(&format!("/attachment/{attempt}")))
             .unwrap();
         if attempt % 2 == 0 {
-            let _ = pump_until(Duration::from_secs(10), || {
-                !saved_files(&events).is_empty()
-            });
+            let _ = pump_until(Duration::from_secs(10), || !saved_files(&events).is_empty());
         }
         drop(runtime);
 
@@ -2470,7 +2471,10 @@ fn e_repeated_cancellation_is_safe() {
         saved_files(&events).is_empty(),
         "a cancelled download was reported as saved"
     );
-    println!("DOWNLOAD repeated cancel cleaned dir={:?}", file_names(&directory));
+    println!(
+        "DOWNLOAD repeated cancel cleaned dir={:?}",
+        file_names(&directory)
+    );
     fs::remove_dir_all(&home.dir).ok();
 }
 
@@ -2505,8 +2509,7 @@ fn i_a_successful_direct_download_does_not_create_an_error_state() {
 
     assert!(
         pump_until(Duration::from_secs(30), || {
-            file_names(&directory) == vec!["report.txt".to_string()]
-                && !any_part_file(&directory)
+            file_names(&directory) == vec!["report.txt".to_string()] && !any_part_file(&directory)
         }),
         "the direct download did not finish; state={:?} files={:?}",
         home.state(app.id),
@@ -2522,7 +2525,8 @@ fn i_a_successful_direct_download_does_not_create_an_error_state() {
 
     let details = history_details(&home, app.id);
     assert_eq!(
-        details.last().unwrap().0, "active",
+        details.last().unwrap().0,
+        "active",
         "a saved download did not complete the launch: {details:?}"
     );
     assert!(
@@ -2667,7 +2671,10 @@ fn i_ordinary_page_navigation_keeps_the_existing_lifecycle() {
     assert!(pump_until(Duration::from_secs(20), || home.state(app.id)
         == AppState::Active));
     assert!(pump_until(Duration::from_secs(20), || {
-        view.uri().map(|uri| uri.starts_with("http")).unwrap_or(false) && !view.is_loading()
+        view.uri()
+            .map(|uri| uri.starts_with("http"))
+            .unwrap_or(false)
+            && !view.is_loading()
     }));
     let details = history_details(&home, app.id);
     assert_eq!(details.last().unwrap().0, "active");
@@ -2782,7 +2789,10 @@ fn i_a_completion_racing_a_cancellation_is_deterministic() {
                 "attempt {attempt}: a published download recorded an error: {details:?}"
             );
         }
-        println!("OUTCOME race attempt={attempt} names={names:?} state={:?}", home.state(app.id));
+        println!(
+            "OUTCOME race attempt={attempt} names={names:?} state={:?}",
+            home.state(app.id)
+        );
         fs::remove_dir_all(&home.dir).ok();
     }
 }
@@ -3000,7 +3010,10 @@ fn h_a_displayable_response_still_loads_and_downloads_nothing() {
             >= 2
     }));
 
-    assert!(saved_files(&events).is_empty(), "a text response was downloaded");
+    assert!(
+        saved_files(&events).is_empty(),
+        "a text response was downloaded"
+    );
     assert!(!any_part_file(&directory));
     assert!(
         file_names(&directory).is_empty(),

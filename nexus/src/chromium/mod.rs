@@ -81,10 +81,10 @@ use crate::core::coordinator::{
     self, Action, Decision, Engine, Intent, LifecycleCoordinator, Observation, Plan, Presence,
     RuntimeIdentity, RuntimeToken, Trigger, Uncertainty,
 };
-use owner::EvidenceSource;
 use crate::core::lifecycle::AppState;
 use crate::error::NexusError;
 use crate::models::app::{validate_web_url, AppConfig, BrowserEngine};
+use owner::EvidenceSource;
 
 pub use discovery::{DiscoveryError, InstalledBrowser, Search};
 pub use process::ProcessIdentity;
@@ -535,9 +535,8 @@ fn launch(request: LaunchRequest) -> Response {
     };
 
     // The main process may already be visible; if not, the monitor finds it.
-    let main =
-        process::main_process(request.profile.user_data_dir(), request.brand)
-            .map(|process| process.identity);
+    let main = process::main_process(request.profile.user_data_dir(), request.brand)
+        .map(|process| process.identity);
     let windows = main
         .map(|main| {
             x11::app_windows_of(main.pid, request.brand)
@@ -1283,9 +1282,10 @@ impl ChromiumHost {
     /// `ensure_worker` (the monitor retries every tick) can start a fresh one;
     /// the failure is returned, never swallowed by the caller.
     fn send(&self, request: WorkRequest) -> std::result::Result<(), ChromiumError> {
-        let sender = self.requests.borrow().as_ref().cloned().ok_or_else(|| {
-            ChromiumError::Message("the Chromium worker is not running".into())
-        })?;
+        let sender =
+            self.requests.borrow().as_ref().cloned().ok_or_else(|| {
+                ChromiumError::Message("the Chromium worker is not running".into())
+            })?;
         match sender.send(request) {
             Ok(()) => Ok(()),
             Err(_) => {
@@ -1663,7 +1663,10 @@ impl ChromiumHost {
                     None => self.note(app_id, &transitions),
                 }
             }
-            Plan::Act { transitions, action } => match action {
+            Plan::Act {
+                transitions,
+                action,
+            } => match action {
                 Action::None => {
                     if !transitions.is_empty() {
                         self.clear_reported(app_id);
@@ -1709,7 +1712,10 @@ impl ChromiumHost {
         // window is `Idle` so the scan keeps observing it; only a runtime this
         // process spawned may be failed by the startup deadline.
         let phase = phase_after_bind(inspection.windows.len());
-        let profile = match outcome.map(|outcome| outcome.profile.clone()).or_else(|| self.profile_for(app_id)) {
+        let profile = match outcome
+            .map(|outcome| outcome.profile.clone())
+            .or_else(|| self.profile_for(app_id))
+        {
             Some(profile) => profile,
             None => return,
         };
@@ -1767,7 +1773,8 @@ impl ChromiumHost {
     /// Starts the browser for an accepted `Spawn` plan.
     fn spawn(self: &Rc<Self>, token: RuntimeToken, app: &AppConfig, outcome: &ProbeOutcome) {
         let profile = outcome.profile.clone();
-        if let Err(error) = profile.record_selected(outcome.brand, &outcome.executable, &outcome.version)
+        if let Err(error) =
+            profile.record_selected(outcome.brand, &outcome.executable, &outcome.version)
         {
             tracing::warn!(%error, "could not record the browser choice for this profile");
         }
@@ -2018,32 +2025,32 @@ impl ChromiumHost {
             }
         }
 
-        let decision = match self.coordinator.borrow().observe(
-            &token,
-            state,
-            Engine::Chromium,
-            &observation,
-        ) {
-            Ok(decision) => decision,
-            Err(NexusError::StaleRuntimeToken { .. }) => {
-                tracing::debug!(%app_id, "dropping an observation from a retired token");
-                // Only its own entry: a newer generation must never be removed
-                // by a delayed callback from the one it replaced.
-                let own = self
-                    .runtimes
-                    .borrow()
-                    .get(&app_id)
-                    .is_some_and(|runtime| runtime.token == token);
-                if own {
-                    self.runtimes.borrow_mut().remove(&app_id);
+        let decision =
+            match self
+                .coordinator
+                .borrow()
+                .observe(&token, state, Engine::Chromium, &observation)
+            {
+                Ok(decision) => decision,
+                Err(NexusError::StaleRuntimeToken { .. }) => {
+                    tracing::debug!(%app_id, "dropping an observation from a retired token");
+                    // Only its own entry: a newer generation must never be removed
+                    // by a delayed callback from the one it replaced.
+                    let own = self
+                        .runtimes
+                        .borrow()
+                        .get(&app_id)
+                        .is_some_and(|runtime| runtime.token == token);
+                    if own {
+                        self.runtimes.borrow_mut().remove(&app_id);
+                    }
+                    return;
                 }
-                return;
-            }
-            Err(error) => {
-                tracing::error!(%app_id, %error, "the observation was rejected");
-                return;
-            }
-        };
+                Err(error) => {
+                    tracing::error!(%app_id, %error, "the observation was rejected");
+                    return;
+                }
+            };
         // A terminal row has no end row of its own. The process is gone, so the
         // adapter releases its entry; the coordinator token stays process-local
         // and is replaced by the next accepted request.
@@ -2591,14 +2598,20 @@ mod tests {
         // Unreadable /proc is not death.
         let mut unknown = running(0, false);
         unknown.liveness = process::Liveness::Unknown;
-        assert_eq!(classify_scan(Phase::Running, &unknown, false), ScanEvent::Nothing);
+        assert_eq!(
+            classify_scan(Phase::Running, &unknown, false),
+            ScanEvent::Nothing
+        );
     }
 
     #[test]
     fn uncertain_scan_evidence_produces_no_observation() {
         let mut uncertain = running(1, false);
         uncertain.uncertain = Some(Uncertainty::ConflictingIdentity);
-        assert_eq!(classify_scan(Phase::Running, &uncertain, false), ScanEvent::Nothing);
+        assert_eq!(
+            classify_scan(Phase::Running, &uncertain, false),
+            ScanEvent::Nothing
+        );
         assert_eq!(
             classify_scan(Phase::Launching, &uncertain, false),
             ScanEvent::Nothing
@@ -2814,12 +2827,7 @@ mod tests {
         (host, app_id, sender, root)
     }
 
-    fn scan_report(
-        scan_id: u64,
-        app_id: Uuid,
-        generation: u64,
-        windows: Vec<u64>,
-    ) -> Response {
+    fn scan_report(scan_id: u64, app_id: Uuid, generation: u64, windows: Vec<u64>) -> Response {
         Response::Scanned(ScanReport {
             scan_id,
             observations: vec![ScanObservation {
@@ -2911,10 +2919,7 @@ mod tests {
         // goes with the host, so the completed scan has nowhere to go.
         assert!(weak.upgrade().is_some());
         drop(host);
-        assert!(
-            weak.upgrade().is_none(),
-            "the host survived its shutdown"
-        );
+        assert!(weak.upgrade().is_none(), "the host survived its shutdown");
         gate.release();
         assert!(
             join_with_timeout(worker),
@@ -3020,9 +3025,7 @@ mod tests {
 
         // A's delayed result arrives while B is in flight. Its runtime
         // generation was replaced by A's failure, so it must change nothing.
-        sender_b
-            .send(scan_report(1, app_id, 4, vec![7]))
-            .unwrap();
+        sender_b.send(scan_report(1, app_id, 4, vec![7])).unwrap();
         host.drain_responses();
         assert_eq!(
             host.scan_in_flight.get(),
@@ -3038,14 +3041,16 @@ mod tests {
             let runtimes = host.runtimes.borrow();
             let runtime = runtimes.get(&app_id).unwrap();
             assert_eq!(runtime.token.generation, 5);
-            assert_eq!(runtime.windows, vec![1], "stale evidence replaced the windows");
+            assert_eq!(
+                runtime.windows,
+                vec![1],
+                "stale evidence replaced the windows"
+            );
             assert_eq!(runtime.phase, Phase::Running);
         }
 
         // B completes: it clears its own dispatch and records its own windows.
-        sender_b
-            .send(scan_report(2, app_id, 5, vec![9]))
-            .unwrap();
+        sender_b.send(scan_report(2, app_id, 5, vec![9])).unwrap();
         host.drain_responses();
         assert_eq!(host.scan_in_flight.get(), None);
         assert_eq!(host.runtimes.borrow()[&app_id].windows, vec![9]);
@@ -3062,9 +3067,7 @@ mod tests {
                 runtime.phase,
             )
         };
-        sender_b
-            .send(scan_report(1, app_id, 4, vec![7]))
-            .unwrap();
+        sender_b.send(scan_report(1, app_id, 4, vec![7])).unwrap();
         host.drain_responses();
         assert_eq!(host.scan_in_flight.get(), None);
         assert_eq!(host.next_scan_id.get(), 2);
@@ -3073,7 +3076,11 @@ mod tests {
             let runtimes = host.runtimes.borrow();
             let runtime = runtimes.get(&app_id).unwrap();
             assert_eq!(
-                (runtime.token.generation, runtime.windows.clone(), runtime.phase),
+                (
+                    runtime.token.generation,
+                    runtime.windows.clone(),
+                    runtime.phase
+                ),
                 after_b,
                 "the delayed result mutated the runtime state"
             );
@@ -3082,9 +3089,7 @@ mod tests {
         // A subsequent scan still works on the current generation.
         host.next_scan_id.set(3);
         host.scan_in_flight.set(Some(3));
-        sender_b
-            .send(scan_report(3, app_id, 5, vec![9]))
-            .unwrap();
+        sender_b.send(scan_report(3, app_id, 5, vec![9])).unwrap();
         host.drain_responses();
         assert_eq!(host.scan_in_flight.get(), None);
         assert_eq!(host.runtimes.borrow()[&app_id].windows, vec![9]);
@@ -3102,7 +3107,9 @@ mod tests {
         host.report(app, "Monitoring unavailable", "first");
         host.report(app, "Monitoring unavailable", "second");
         assert_eq!(
-            host.reported.borrow().get(&(app, "Monitoring unavailable".into())),
+            host.reported
+                .borrow()
+                .get(&(app, "Monitoring unavailable".into())),
             Some(&0)
         );
         assert_eq!(host.reported.borrow().len(), 1);
@@ -3131,7 +3138,9 @@ mod tests {
         host.report_monitor_failure(app, "Monitoring unavailable", "after");
 
         assert_eq!(
-            host.reported.borrow().get(&(app, "Monitoring unavailable".into())),
+            host.reported
+                .borrow()
+                .get(&(app, "Monitoring unavailable".into())),
             Some(&1),
             "the same failure after recovery was suppressed"
         );

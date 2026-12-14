@@ -391,7 +391,11 @@ mod tests {
         let plan = coordinator
             .accept(receipt(app, &decision), decision)
             .expect("a matching receipt is accepted");
-        let Plan::Act { transitions, action } = plan else {
+        let Plan::Act {
+            transitions,
+            action,
+        } = plan
+        else {
             panic!("expected an Act plan, got {plan:?}");
         };
         assert_eq!(transitions, vec![AppState::Launching]);
@@ -415,7 +419,11 @@ mod tests {
         let plan = coordinator
             .accept(receipt(app, &decision), decision)
             .expect("a matching receipt is accepted");
-        let Plan::Act { transitions, action } = plan else {
+        let Plan::Act {
+            transitions,
+            action,
+        } = plan
+        else {
             panic!("expected an Act plan, got {plan:?}");
         };
         assert!(transitions.is_empty(), "adoption writes nothing");
@@ -525,7 +533,9 @@ mod tests {
         };
 
         let Plan::Act {
-            action: Action::Track { token: second_token },
+            action: Action::Track {
+                token: second_token,
+            },
             ..
         } = coordinator
             .accept(receipt(app, &track_decision()), track_decision())
@@ -561,10 +571,12 @@ mod tests {
         assert!(coordinator.is_current(&mail_token));
         assert!(coordinator.is_current(&chat_token));
         // A token with the right generation but the wrong application is stale.
-        assert!(!coordinator.is_current(&crate::core::coordinator::RuntimeToken {
-            app_id: Uuid::new_v4(),
-            generation: mail_token.generation,
-        }));
+        assert!(
+            !coordinator.is_current(&crate::core::coordinator::RuntimeToken {
+                app_id: Uuid::new_v4(),
+                generation: mail_token.generation,
+            })
+        );
     }
 
     #[test]
@@ -718,9 +730,7 @@ mod tests {
         let decision = decide(
             AppState::Active,
             Engine::Chromium,
-            &Trigger::Observed(crate::core::coordinator::Observation::RuntimeEnded {
-                clean: None,
-            }),
+            &Trigger::Observed(crate::core::coordinator::Observation::RuntimeEnded { clean: None }),
         );
         assert!(decision.transitions.is_empty());
 
