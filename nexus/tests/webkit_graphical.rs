@@ -338,7 +338,7 @@ fn respond_attachment(mut stream: TcpStream, mode: &str, index: usize) -> std::i
         // for as long as a cancellation test needs it, whatever the engine
         // does with a small buffered body.
         "stream" => {
-            stream.write_all(&bytes)?;
+            stream.write_all(bytes)?;
             stream.flush()?;
             let chunk = vec![b'x'; STREAM_CHUNK_BYTES];
             for _ in 0..STREAM_CHUNKS {

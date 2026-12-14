@@ -792,10 +792,13 @@ mod tests {
                 "release must downgrade the invalid spawn to a non-tracking refusal"
             ),
             Ok(Err(error)) => panic!("expected a refusal, got a checked error: {error:?}"),
-            Err(_) => assert!(
-                cfg!(debug_assertions),
-                "only a debug build reports the planner invariant by panicking"
-            ),
+            Err(_) => {
+                // A panic is expected only when the invariant check is compiled
+                // in; a release build must never report this bug by panicking.
+                if !cfg!(debug_assertions) {
+                    panic!("only a debug build reports the planner invariant by panicking");
+                }
+            }
         }
 
         // The safety property is identical in both builds.
