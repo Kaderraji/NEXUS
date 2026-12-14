@@ -154,3 +154,182 @@ jobs:
 
       - name: Run the release-tooling suites
         run: make prov-test
+
+  # ---------------------------------------------------------------------------
+  # Ubuntu 24.04 LTS (Noble) compatibility. The other jobs run on 26.04, which is
+  # newer than the oldest distribution NEXUS targets. This job builds the same
+  # source on Noble, packages it with the real packaging script, installs the
+  # package, and starts it on a disposable display until it reaches the
+  # database-ready state. It then closes the window the way a user would and
+  # requires a zero exit code.
+  #
+  # It does not run the Rust test suites: the headless suite needs an installed
+  # Chrome, which this image does not provide, and the graphical suites need a
+  # real browser session. The `unit` job covers the full suite on 26.04.
+  # The package built here is disposable. It is written under $RUNNER_TEMP, it is
+  # never uploaded, and its version `0.1.0-ci` cannot be confused with a release
+  # candidate.
+  # ---------------------------------------------------------------------------
+  noble-compatibility:
+    name: noble-compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Noble build, runtime and headless-display packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config git python3 gpg gzip tar \
+            dpkg-dev fakeroot \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev \
+            libsqlite3-dev \
+            libx11-dev \
+            libgtk-4-1 \
+            libadwaita-1-0 \
+            libwebkitgtk-6.0-4 \
+            libsqlite3-0 \
+            xvfb \
+            xauth \
+            x11-utils \
+            xdotool \
+            wmctrl \
+            openbox \
+            dbus-x11 \
+            procps \
+            fonts-dejavu-core
+
+      - name: Show the distribution and native library versions
+        run: |
+          . /etc/os-release
+          echo "distribution: $PRETTY_NAME ($VERSION_ID)"
+          pkg-config --modversion gtk4 libadwaita-1 webkitgtk-6.0 sqlite3
+
+      - name: Install Rust 1.93.1
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup run 1.93.1 rustc --version
+
+      - name: Assert the pinned toolchain is in use
+        working-directory: nexus
+        run: |
+          rustc --version
+          cargo --version
+          rustc --version | grep -q '^rustc 1\.93\.1 ' || {
+            echo "the pinned toolchain 1.93.1 is not selected" >&2
+            exit 1
+          }
+
+      - name: Build the debug profile
+        working-directory: nexus
+        run: cargo build --locked
+
+      - name: Build the release profile
+        working-directory: nexus
+        run: cargo build --locked --release
+
+      - name: Run the release-tooling suites
+        run: make prov-test
+
+      - name: Build a disposable compatibility package
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/noble-deb"
+          rm -rf "$out"
+          mkdir -p "$out"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            nexus/packaging/build-deb.sh \
+              --binary nexus/target/release/nexus \
+              --version 0.1.0-ci \
+              --out "$out"
+          package="$(ls "$out"/*.deb)"
+          echo "built: $package"
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+
+      - name: Verify the package metadata and payload
+        run: |
+          set -euo pipefail
+          dpkg-deb -f "$PACKAGE" Package Version Depends Section Architecture Installed-Size
+          test "$(dpkg-deb -f "$PACKAGE" Version)" = "0.1.0-ci"
+          test "$(dpkg-deb -f "$PACKAGE" Package)" = "nexus-desktop"
+          extract="$RUNNER_TEMP/noble-extract"
+          rm -rf "$extract"
+          dpkg-deb -x "$PACKAGE" "$extract"
+          packed="$(sha256sum "$extract/usr/bin/nexus" | cut -d' ' -f1)"
+          built="$(sha256sum nexus/target/release/nexus | cut -d' ' -f1)"
+          echo "packaged binary: $packed"
+          echo "built binary:    $built"
+          test "$packed" = "$built"
+          test -f "$extract/usr/share/applications/io.github.kaderraji.Nexus.desktop"
+          for dependency in $(dpkg-deb -f "$PACKAGE" Depends | tr ',' '\n' | sed 's/(.*//' | xargs); do
+            status="$(dpkg-query -W -f='${Status}' "$dependency" 2>/dev/null || true)"
+            case "$status" in
+              "install ok installed") ;;
+              *) echo "declared dependency is not installed: $dependency" >&2; exit 1 ;;
+            esac
+          done
+          echo "every declared dependency is installed on this host"
+
+      - name: Install the package
+        run: |
+          set -euo pipefail
+          sudo dpkg -i "$PACKAGE"
+          dpkg -s nexus-desktop | sed -n '1,12p'
+          dpkg --audit
+          test -x /usr/bin/nexus
+
+      - name: Launch, reach the ready state and shut down cleanly
+        run: |
+          set -euo pipefail
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x800x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          eval "$(dbus-launch --sh-syntax)"
+          openbox > "$RUNNER_TEMP/openbox.log" 2>&1 &
+          sleep 3
+          xdotool getdisplaygeometry
+          log="$RUNNER_TEMP/nexus-launch.log"
+          nexus > "$log" 2>&1 &
+          app=$!
+          ready=0
+          for _ in $(seq 1 60); do
+            if [ -f "$log" ] && grep -q 'database ready' "$log"; then ready=1; break; fi
+            kill -0 "$app" 2>/dev/null || break
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "startup did not reach the database-ready state" >&2
+            cat "$log" >&2 || true
+            exit 1
+          fi
+          grep 'NEXUS starting' "$log"
+          grep 'database ready' "$log"
+          wmctrl -l
+          wmctrl -c 'NEXUS'
+          for _ in $(seq 1 30); do
+            kill -0 "$app" 2>/dev/null || break
+            sleep 1
+          done
+          set +e
+          wait "$app"
+          code=$?
+          set -e
+          cat "$log"
+          if [ "$code" -ne 0 ]; then
+            echo "the application exited with $code after a window close" >&2
+            exit 1
+          fi
+          # The stderr log layer writes ANSI colour codes, so the shutdown line
+          # is not a plain substring. Strip the codes before matching it.
+          sed -e 's/\x1b\[[0-9;]*m//g' "$log" | grep -q 'NEXUS exited exit_code=ExitCode(0)'
+          if pgrep -x nexus >/dev/null; then
+            echo "a nexus process survived the shutdown" >&2
+            pgrep -af nexus >&2
+            exit 1
+          fi
+          echo "clean startup and clean shutdown on Noble"
