@@ -3,8 +3,9 @@
 Date: 2026-12-14
 Gate: M11.4F.3
 Scope: one new workflow job and local validation.
-Report status: uncommitted. The workflow change is uncommitted. Hosted
-execution has not happened.
+Report status: committed in `75d400d` on `feat/phase-1-foundation`, corrected
+in the M11.4F.3B follow-up commit. The implementation commit is local only and
+has not been pushed. Hosted execution has not happened.
 
 ## 1. Outcome
 
@@ -145,6 +146,27 @@ fails the job; it is not terminated. On a hosted runner there is nothing
 unrelated with these names, and the baseline makes the check deterministic even
 if there were.
 
+### 6.1 Xvfb identity (M11.4F.3B)
+
+A PID is not an identity, so the step no longer trusts the number alone. When
+Xvfb starts, the step records the executable behind the PID from
+`/proc/<pid>/exe`. Before every signal it resolves that path again and compares
+the two:
+
+- equal: the PID is this job's Xvfb, so `kill` is sent, then a bounded 10 s
+  wait, then `kill -9` only after a second identity check, then another bounded
+  wait;
+- the PID is gone: cleanup reports that and continues;
+- the executable differs or cannot be read: cleanup prints the expected and the
+  current executable and sends no signal.
+
+A PID reused by another process, and a PID whose `/proc/<pid>/exe` cannot be
+read because the process exited between checks, are therefore never signalled.
+The identity mismatch is a diagnostic, not a failure: the original exit status
+is still the one the step returns, and the survivor check still runs. If the
+executable cannot be recorded when Xvfb starts, the step stops at once instead
+of running without cleanup protection.
+
 The original exit status is preserved through `exit "$status"`, so a test
 failure stays a test failure and is not masked by a successful cleanup.
 
@@ -203,6 +225,32 @@ with no failure, which is normal variance in page-load timing on this machine.
 The earlier M11.4F.2 rehearsal measured 46.25 s and 47.23 s with the same
 environment and command, so four consecutive passing runs now exist.
 
+### 7.4 Xvfb identity fault injection (M11.4F.3B)
+
+The cleanup block was extracted from the final step script and sourced by a
+driver script, so the real `xvfb_identity` and `cleanup` code ran in every case.
+Fixtures were disposable processes only: the extracted `Xvfb` binary on `:98`,
+and two small compiled programs named `xvfb-reused` and `webkit_graphical`.
+
+| Case | Setup | Expected | Actual |
+| --- | --- | --- | --- |
+| match | recorded exe equals `/proc/<pid>/exe` | may signal | exit 7 kept, Xvfb gone |
+| gone | process killed before cleanup | no error | exit 1 kept, `PID … is already gone` |
+| reused | PID now runs `xvfb-reused` | no signal, diagnostic | exit 4 kept, diagnostic, replacement alive |
+| unreadable | zombie child: `kill -0` succeeds, exe unreadable | no signal, diagnostic | exit 5 kept, `current executable 'unreadable'` |
+| failed test | suite status 2 before cleanup | status kept | exit 2, Xvfb stopped |
+| mismatch + survivor | reused PID plus a live `webkit_graphical` | other cleanup still runs | exit 1, both `not signalling` and `survived` printed |
+
+The replacement process was still running after cleanup in both the reuse and
+the mismatch case, which is the proof that no signal reached it. The zombie in
+the unreadable case was likewise left in place.
+
+The four count gates were re-run through the complete, unchanged step script
+with a stub `cargo`: 37 pass gives exit 0; 36 tests, one `FAILED`, and the skip
+line each give exit 1. One real suite run through the same script gave 37 of 37
+in 57 s, recorded `Xvfb <pid> executable: /tmp/xvfbroot/root/usr/bin/Xvfb`,
+and left no Xvfb process.
+
 ## 8. Remaining hosted-runner uncertainties
 
 1. No hosted run has happened. Everything above is local.
@@ -222,15 +270,16 @@ environment and command, so four consecutive passing runs now exist.
 
 ## 9. Explicit statement on hosted execution
 
-Hosted execution has **not** occurred. The workflow file is modified but not
-committed and not pushed. The `graphical-webkit` job exists only in the working
-tree, so GitHub has never seen it, and the job is not a required status check.
+Hosted execution has **not** occurred. The workflow change is in the local
+commit `75d400d` on `feat/phase-1-foundation`, with the identity correction in
+the M11.4F.3B follow-up commit. Neither commit has been pushed, so GitHub has
+never run the `graphical-webkit` job and it is not a required status check.
 
 ## 10. Files touched
 
 | File | Change |
 | --- | --- |
-| `.github/workflows/ci.yml` | new `graphical-webkit` job, header comment corrected, `+219 / -4` |
-| `nexus/research/phase-2b.4/M11_4F_3_WEBKIT_GRAPHICAL_CI_IMPLEMENTATION_REPORT.md` | this report, new and uncommitted |
+| `.github/workflows/ci.yml` | new `graphical-webkit` job, header comment corrected, `+219 / -4` in `75d400d`; Xvfb identity check added in the M11.4F.3B follow-up |
+| `nexus/research/phase-2b.4/M11_4F_3_WEBKIT_GRAPHICAL_CI_IMPLEMENTATION_REPORT.md` | this report, new in `75d400d`, corrected in the M11.4F.3B follow-up |
 
 Nothing else. Existing untracked reports are preserved.

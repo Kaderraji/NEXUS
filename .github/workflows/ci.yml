@@ -534,22 +534,69 @@ jobs:
           }
 
           xvfb_pid=""
+          xvfb_exe=""
+
+          # A PID is not an identity: the number is reused after the process
+          # exits, and `kill -0` only proves that some process holds the number.
+          # `/proc/<pid>/exe` names the executable of the process that holds the
+          # number now, so it is compared with the executable recorded when this
+          # job started its Xvfb. Returns 0 when the PID is still that Xvfb, 1
+          # when the PID is gone, 2 when the identity cannot be established and
+          # the PID must not be signalled.
+          xvfb_identity() {
+            [ -n "$xvfb_pid" ] || return 1
+            kill -0 "$xvfb_pid" 2>/dev/null || return 1
+            current_exe="$(readlink "/proc/$xvfb_pid/exe" 2>/dev/null)" || current_exe=""
+            # The PID exists but its executable cannot be read: the process
+            # exited between the two checks, or the PID belongs to something we
+            # cannot inspect. Either way it is not ours to signal.
+            [ -n "$current_exe" ] || return 2
+            [ -n "$xvfb_exe" ] || return 2
+            [ "$current_exe" = "$xvfb_exe" ] || return 2
+            return 0
+          }
+
           cleanup() {
             status=$?
             set +e
-            if [ -n "$xvfb_pid" ] && kill -0 "$xvfb_pid" 2>/dev/null; then
-              kill "$xvfb_pid" 2>/dev/null
-              for _ in $(seq 1 40); do
-                kill -0 "$xvfb_pid" 2>/dev/null || break
-                sleep 0.25
-              done
-              kill -9 "$xvfb_pid" 2>/dev/null
-            fi
-            if [ -n "$xvfb_pid" ] && kill -0 "$xvfb_pid" 2>/dev/null; then
-              echo "cleanup: Xvfb $xvfb_pid did not stop" >&2
-              echo "--- Xvfb log ---" >&2
-              cat "$xvfb_log" >&2 || true
-              exit 1
+            if [ -n "$xvfb_pid" ]; then
+              xvfb_identity
+              identity=$?
+              if [ "$identity" -eq 0 ]; then
+                kill "$xvfb_pid" 2>/dev/null
+                stopped=0
+                for _ in $(seq 1 40); do
+                  if ! kill -0 "$xvfb_pid" 2>/dev/null; then stopped=1; break; fi
+                  sleep 0.25
+                done
+                if [ "$stopped" -ne 1 ]; then
+                  # Re-check the identity before the stronger signal: the PID
+                  # may have been reused while this loop waited.
+                  xvfb_identity
+                  if [ "$?" -eq 0 ]; then
+                    kill -9 "$xvfb_pid" 2>/dev/null
+                    for _ in $(seq 1 40); do
+                      if ! kill -0 "$xvfb_pid" 2>/dev/null; then stopped=1; break; fi
+                      sleep 0.25
+                    done
+                  else
+                    stopped=1
+                  fi
+                fi
+                xvfb_identity
+                if [ "$?" -eq 0 ]; then
+                  echo "cleanup: Xvfb $xvfb_pid did not stop" >&2
+                  echo "--- Xvfb log ---" >&2
+                  cat "$xvfb_log" >&2 || true
+                  exit 1
+                fi
+              elif [ "$identity" -eq 2 ]; then
+                current_exe="$(readlink "/proc/$xvfb_pid/exe" 2>/dev/null)" || current_exe=""
+                echo "cleanup: not signalling PID $xvfb_pid: it is alive but is not the Xvfb this job started" >&2
+                echo "cleanup: expected executable '$xvfb_exe', current executable '${current_exe:-unreadable}'" >&2
+              else
+                echo "cleanup: PID $xvfb_pid is already gone; nothing to stop" >&2
+              fi
             fi
             # A WebKit process can take a moment to leave after its test ends, so
             # the check is bounded instead of instant. After ten probes (about
@@ -575,6 +622,20 @@ jobs:
 
           Xvfb :99 -screen 0 1280x800x24 -nolisten tcp > "$xvfb_log" 2>&1 &
           xvfb_pid=$!
+
+          # Record the executable behind the PID this job just started. Without
+          # that record the trap could not prove that it is signalling its own
+          # Xvfb, so the job stops here instead of running unprotected.
+          for _ in $(seq 1 40); do
+            xvfb_exe="$(readlink "/proc/$xvfb_pid/exe" 2>/dev/null)" || xvfb_exe=""
+            if [ -n "$xvfb_exe" ]; then break; fi
+            sleep 0.05
+          done
+          if [ -z "$xvfb_exe" ]; then
+            echo "the Xvfb executable identity could not be recorded; refusing to run without cleanup protection" >&2
+            exit 1
+          fi
+          echo "Xvfb $xvfb_pid executable: $xvfb_exe"
 
           ready=0
           for _ in $(seq 1 60); do
