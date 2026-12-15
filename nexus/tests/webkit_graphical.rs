@@ -1126,7 +1126,9 @@ fn descendant_depth(table: &[(i32, i32, String)], root: i32, pid: i32) -> Option
     let mut current = pid;
     while current != root {
         depth += 1;
-        let (_, ppid, _) = table.iter().find(|(candidate, _, _)| *candidate == current)?;
+        let (_, ppid, _) = table
+            .iter()
+            .find(|(candidate, _, _)| *candidate == current)?;
         current = *ppid;
         if depth > table.len() {
             return None;
@@ -1175,7 +1177,9 @@ fn web_process_targets() -> Vec<WebKitProcessTarget> {
     // they were signaled. Deepest-first keeps every remaining target owned by
     // this test process when it is validated.
     targets.sort_by(|(depth_a, target_a), (depth_b, target_b)| {
-        depth_b.cmp(depth_a).then_with(|| target_a.pid.cmp(&target_b.pid))
+        depth_b
+            .cmp(depth_a)
+            .then_with(|| target_a.pid.cmp(&target_b.pid))
     });
     targets.into_iter().map(|(_, target)| target).collect()
 }
@@ -1364,10 +1368,7 @@ fn process_targeting_regression_checks() {
     });
     assert!(signaled.is_empty());
     assert!(report.signaled.is_empty());
-    assert_eq!(
-        report.rejected,
-        vec![(100, TargetRejection::Gone)]
-    );
+    assert_eq!(report.rejected, vec![(100, TargetRejection::Gone)]);
 
     // The same PID with a different start time is a replacement: reject it.
     let fake = FakeInspector(vec![(100, identity(999, web, true))]);
@@ -1390,15 +1391,11 @@ fn process_targeting_regression_checks() {
         (102, identity(444, "/bin/bash ", true)),
     ]);
     let mut signaled = Vec::new();
-    let report = signal_web_process_targets(
-        &[target(101, 333), target(102, 444)],
-        42,
-        &fake,
-        |pid| {
+    let report =
+        signal_web_process_targets(&[target(101, 333), target(102, 444)], 42, &fake, |pid| {
             signaled.push(pid);
             true
-        },
-    );
+        });
     assert!(signaled.is_empty());
     assert_eq!(
         report.rejected,
@@ -1414,15 +1411,11 @@ fn process_targeting_regression_checks() {
         (101, identity(333, web, true)),
     ]);
     let mut signaled = Vec::new();
-    let report = signal_web_process_targets(
-        &[target(100, 111), target(101, 333)],
-        42,
-        &fake,
-        |pid| {
+    let report =
+        signal_web_process_targets(&[target(100, 111), target(101, 333)], 42, &fake, |pid| {
             signaled.push(pid);
             true
-        },
-    );
+        });
     assert_eq!(report.signaled, vec![100, 101]);
     assert_eq!(signaled, vec![100, 101]);
     assert!(report.rejected.is_empty());
@@ -1437,15 +1430,10 @@ fn process_targeting_regression_checks() {
     assert_eq!(report, SignalReport::default());
     assert!(signaled.is_empty());
 
-    let report = signal_web_process_targets(
-        &[target(0, 123), target(55, 0)],
-        42,
-        &fake,
-        |pid| {
-            signaled.push(pid);
-            true
-        },
-    );
+    let report = signal_web_process_targets(&[target(0, 123), target(55, 0)], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
     assert!(signaled.is_empty());
     assert!(report.signaled.is_empty());
     assert_eq!(
