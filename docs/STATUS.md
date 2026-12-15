@@ -1,6 +1,30 @@
 # NEXUS — Status
 
-Last updated: 2026-12-13
+Last updated: 2026-12-15
+
+## Readiness
+
+Assessed after the M11.4F.7 local remediation commits on `feat/phase-1-foundation`
+(on top of `aa8bd79`). Nothing in this gate was pushed or published.
+
+- **Technical readiness: PASS locally, hosted CI pending.** 233 headless tests
+  pass; `make prov-test` runs all four release-tooling suites (61, 44, 56 pass
+  + 1 skipped locally, 66 pass); `make lint` passes script syntax with
+  `rustfmt`/`clippy` skipped locally (not installed). Hosted `lint` passed on an
+  earlier commit; the new local commits have not run in hosted CI because no
+  push was authorized.
+- **Artifact/provenance readiness: CONDITIONAL.** The local `0.1.0-5` candidate
+  is unsigned and was built on Ubuntu 26.04. The provenance format document now
+  matches the record; the verifier passes and hashes are unchanged. A Noble
+  release-mode build and a signing decision are still needed.
+- **Platform compatibility: CONDITIONAL.** Ubuntu 24.04 (Noble) compatibility is
+  verified in CI for a disposable `0.1.0-ci` package; Ubuntu 26.04 is tested.
+  GNOME Shell integration and native Wayland remain unverified.
+- **Governance: FAIL.** There is no independent review; the single-maintainer
+  exception is pending an owner decision; PR #1 is open and unmerged; the new
+  commits are local only.
+- **Publication readiness: FAIL.** No package, tag, release, signature or
+  upload exists for `0.1.0-5`; there is no release authorization.
 
 ## Done
 
@@ -546,52 +570,145 @@ Last updated: 2026-12-13
     packaging cases and 11 new release-entry cases cover both directions and the
     side effects; the packaging suite is 56 passed (1 skipped), the release suite
     44 passed.
+- **Phase 2B.4 M11.3** — CI architecture and hosted CI
+  (`nexus/research/phase-2b.4/M11_3_GATE_A_CI_ARCHITECTURE_AUDIT.md`, and the
+  M11.3 Gate C reports in the same folder).
+  - Gate B added `.github/workflows/ci.yml` (`1112596`, 2026-12-14) with three
+    jobs: `lint`, `unit` and `packaging`. Actions are pinned to full commit
+    SHAs, permissions are read-only, and there are no secrets, cache or
+    artifact upload.
+  - Gate C: formatting commit `3105a34`, two Clippy warning fixes `f94a2d3`,
+    optional Brave test `e749af2`, and test-count comment correction `3cddca5`.
+    The hosted run `49267717304` succeeded on `3cddca5`.
+  - `lint` asserts `rustfmt` and `clippy` 1.93.1 are installed, then runs
+    `make lint`; the other CI jobs rely on the same pinned toolchain.
+- **Phase 2B.4 M11.4A** — release baseline audit, process remediation and
+  independent-review report (reports `M11_4A_*` in the same folder).
+  - Hosted run `49279188353` succeeded on `3cddca5` (M11.4A.5). M11.4A.6
+    verdict: CONDITIONAL — blocked because no independent reviewer account
+    exists; no review was created by the author account.
+- **Phase 2B.4 M11.4B** — Ubuntu 24.04 compatibility job
+  (`M11_4B_*` reports in the same folder).
+  - `fd7ed0f` (2026-12-14) added `noble-compatibility`; `7c3f968` made the
+    openbox readiness wait deterministic. Hosted run `49349330749` succeeded
+    on `7c3f968`.
+  - The job builds on Ubuntu 24.04, makes a disposable `0.1.0-ci` package,
+    verifies its metadata and payload, installs it, starts NEXUS under Xvfb and
+    openbox until `database ready`, closes the window and requires exit code 0.
+    It does not run the Rust test suites or upload the package.
+- **Phase 2B.4 M11.4C** — final release-readiness audit
+  (`M11_4C_FINAL_RELEASE_READINESS_AUDIT.md`, 2026-12-14). Verdict: Technical
+  readiness PASS, Governance CONDITIONAL, Overall CONDITIONAL.
+- **Phase 2B.4 M11.4D** — governance remediation
+  (`M11_4D_GOVERNANCE_REMEDIATION_REPORT.md`, 2026-12-14).
+  - Branch protection on `main` now requires `lint`, `unit`, `packaging` and
+    `noble-compatibility` (GitHub Actions app, strict up-to-date). PR #1 title
+    was corrected; PR #1 remained open and unmerged.
+- **Phase 2B.4 M11.4E.1** — single-maintainer exception assessment
+  (`M11_4E_1_SINGLE_MAINTAINER_EXCEPTION_ASSESSMENT.md`, 2026-12-14).
+  Assessment only; the owner decision is PENDING and no exception was granted.
+  The standing rule is no merge without an independent review.
+- **Phase 2B.4 M11.4F.1–.3** — WebKit graphical CI
+  (`M11_4F_1_*` through `M11_4F_3*` reports in the same folder).
+  - CI now has five jobs: `lint`, `unit`, `packaging`, `noble-compatibility`
+    and `graphical-webkit`.
+  - `75d400d` added the WebKit graphical job (2026-12-14); `0fba4c6` verified
+    Xvfb identity before cleanup; `31f9554` stabilized the graphical test
+    lifecycle; `2d2b4c0` closed the verification sequence; `e381b28` targeted
+    only stable WebKit crash-test processes; `aa8bd79` (2026-12-15) formatted
+    the crash fixture.
+  - Hosted run `49506076958` succeeded on `31f9554`, with 37 of 37 WebKit
+    graphical tests passing. The M11.4F.4 audit also recorded hosted run
+    `49543152648` succeeding on `aa8bd79`, with 233 unit tests, 37 of 37 WebKit
+    graphical tests, and the Noble job passing on `0.1.0-ci`.
+  - `graphical-webkit` runs 37 WebKit graphical tests under Xvfb :99 with no
+    window manager and no session bus, and requires exactly 37 started tests
+    and the summary `37 test(s) passed`. There is still no hosted Chromium
+    graphical job; the unit job tolerates an absent Brave.
+- **Phase 2B.4 M11.4F.4** — read-only release audit (2026-12-15, at `aa8bd79`).
+  Verdicts: Technical PASS, Security PASS, Artifact/provenance CONDITIONAL,
+  Platform compatibility CONDITIONAL, Governance FAIL, Publication readiness
+  FAIL. PR #1 was open and unmerged with 18 commits and no reviews. Local tag
+  `v0.1.0-5` peels to `118a622`; its candidate artifacts are local, unsigned and
+  built on Ubuntu 26.04. No release was published.
+- **Phase 2B.4 M11.4F.6** — read-only remediation audit (2026-12-15, at
+  `aa8bd79`). All seven expected remediation items were FAIL (not
+  implemented). Baseline: 233 headless tests, `make prov-test` 161 passed + 1
+  skipped, release verifier 66 passed only when run standalone.
+- **Phase 2B.4 M11.4F.7** — publication remediation, local commits only
+  (2026-12-15).
+  - `6be28f57018a9c4f77f73bebd56468a3e6c74449`
+    `test(packaging): run release verifier suite in prov-test`: `make prov-test`
+    now runs provenance (61), release entry (44), package builder (56 pass,
+    1 skipped locally) and release verifier (66). Both CI packaging calls use
+    the aggregate target.
+  - `6ac3a27274043676263fd06dd009799054faaa6b`
+    `ci(test): show optional Brave discovery skip in logs`: the unit job adds a
+    `--nocapture` step for `brave_is_discovered_when_installed`; the skip line
+    says `not installed; not tested`. Chrome discovery stays required.
+  - `e2cbf6783c0827d8716765e32179f9ec5911e18d`
+    `docs: add root README, MIT license and release notes`: root `README.md`,
+    `LICENSE` (MIT, NEXUS contributors) and `CHANGELOG.md`. They describe the
+    runtime model, profile isolation, tested platform boundaries and the
+    unpublished candidate state, with no RAM-saving or cross-platform claim.
+  - `933438315e7726f2d80582bb703813e1ac2a1f01`
+    `docs(packaging): mark historical install and candidate status`: packaging
+    README labels `0.1.0-4` install commands as historical, describes
+    `0.1.0-5` as a local unsigned candidate and gives no public artifact link.
+  - `60c3422854f860485d8c9d75dced09709bfa7172`
+    `docs(provenance): document local paths in remap fields`: the format
+    document now states that `remap-path-prefix` and `c-compiler-flags` record
+    the local compiler prefix maps verbatim. The candidate record was not
+    changed; `nexus-provenance verify` returns PASS with the original hashes.
+  - `cabddd75896e5fd936e1d9c0131b98620f51bfd9`
+    `docs(packaging): avoid local build host path in candidate note`: the
+    packaging README keeps the `0.1.0-5` note generic instead of naming the
+    build host path.
+  - This STATUS/MEMORY update is the final local commit of the gate. Nothing was
+    pushed, fetched, tagged, signed, uploaded or changed on PR #1.
+  - Verified after the code/test changes: `make prov-test` exit 0 (61, 44, 56
+    pass + 1 skip, 66 pass); `cargo test --locked` 233 passed, 0 failed;
+    `make lint` exit 0 with fmt/clippy SKIPPED locally; `git diff --check`
+    clean.
 
 ## In progress
 
-Nothing is mid-change. Phase 2B.4 M0–M11.1 are complete and committed on
-`feat/phase-1-foundation` and published on `main`. The M11.2 implementation and
-reports are local and uncommitted, awaiting review.
+Nothing is mid-change. `feat/phase-1-foundation` carries the M11.4F.7 local
+commits on top of `aa8bd79`; they are not pushed. PR #1 still points at
+`aa8bd79`. The 26 local research reports under `nexus/research/phase-2b.4/`
+remain untracked and unchanged.
 
 ## Next steps
 
-1. Review the M11.2 Gate C1 review and the Gate C2 hardening. If accepted,
-   commit the tooling, create the next annotated tag and run one release-mode
-   build from that exact tag in the intended Noble environment.
-2. M9 is implemented and reviewed. Read `M9_EXECUTION_REPORT.md` for the
-   evidence, the known limits (hard-link publication, no size check for chunked
-   responses, stale `.part` files are never swept) and the security review.
-3. Reopening a window for an application that is `Idle`: the browser is alive but
-   has no window, and Open adopts it without producing a window. Asking the
-   running browser for a window needs a control channel or X11 event sending, so
-   it was left out of the correction.
-4. Closing and refocusing a Chromium window from NEXUS: both need X11 event
-   sending (`WM_DELETE_WINDOW`, `_NET_ACTIVE_WINDOW`) and a UI decision, and were
-   deliberately left out of 2B.3 (no lifecycle action exists that could close the
-   wrong window). `xdotool`/`wmctrl` are not installed on this host.
-5. WebKit hardening still open from 2B.2: permission prompts, popup handling,
-   and per-type website-data persistence tests. Restricted downloads are
-   implemented (M9).
-6. Measurement debt: the runtime numbers are single-page, debug-build and
-   single-sample; a real-page, release-build comparison against Phase 0.5 is
-   still open.
-7. Remaining Low findings carried from M8.3: engine-directory symlink inside a
-   profile (L6), fmt/clippy debt (L3), banner not cleared by a successful load
-   (L1), empty-poll debounce (L2), and delete leftovers (L8). The newer-schema
-   item (L5) is closed by M10.1.
-8. Packaging is done and tested but not published or distributed: the `.deb` is
-   unsigned, no APT repository exists, and there is no update mechanism. A real
-   GNOME Shell session (application grid, icon rendering, native Wayland window
-   association) is still untested. See
-   `nexus/research/phase-2b.4/M10_9_RELEASE_CANDIDATE.md`.
-9. The next release step is a decision, not work: package signing, a repository
-   and the overlay of a real GNOME session remain open. The `0.1.0-4` artifact
-   matches the current `src/` and replaces `0.1.0-3`; the older artifacts are
-   kept as historical candidates.
+1. Push the M11.4F.7 local commits when the owner authorizes it, and verify
+   hosted CI on the new HEAD. Do not push while this gate is stopped.
+2. Independent review of PR #1 remains required. The single-maintainer
+   exception decision is PENDING. Do not merge without explicit authorization.
+3. Build the next release-mode candidate on Ubuntu 24.04 (Noble) from a clean
+   annotated tag. It should supersede the local unsigned `0.1.0-5` candidate
+   that was built on Ubuntu 26.04.
+4. Owner decisions still open: signing key, release authorization, repository
+   and upload. Nothing may be published without them.
+5. Remaining technical debt: GNOME Shell and native Wayland are untested; the
+   Chromium graphical suite has no hosted job; WebKit permission prompts and
+   popup handling are open; M8.3 Low findings remain (engine-directory symlink
+   L6, banner not cleared on a successful load L1, empty-poll debounce L2,
+   delete leftovers L8); measurement debt remains.
 
 ## Blockers
 
-None. Known limitations of the current build:
+- **Technical:** new commits have not run in hosted CI; local `rustfmt` and
+  `clippy` are not installed, so only hosted CI has verified those gates.
+- **Artifact/provenance:** no signed release-mode artifact exists. `0.1.0-5` is
+  a local unsigned candidate built on Ubuntu 26.04.
+- **Platform compatibility:** GNOME Shell integration and native Wayland are
+  unverified; no universal Linux compatibility claim exists.
+- **Governance:** no independent review; single-maintainer exception pending;
+  PR #1 is open and unmerged.
+- **Publication:** nothing is tagged for publication, pushed as a release,
+  signed or uploaded; there is no release authorization.
+
+Known limitations of the current build:
 
 - Chromium runs in an external browser: native Wayland windows are not
   attributed, `x11-utils` is required, permissions/popups follow the browser's
