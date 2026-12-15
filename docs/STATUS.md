@@ -702,8 +702,10 @@ published release exists.
 Nothing is mid-change in the runtime or tooling. `feat/phase-1-foundation` is
 at `072b6081d9a1203f7e7ce143cde3f6873bf70bdd`, pushed to the remote, and PR #1
 points at that commit. The M11.4F.14A documentation synchronization is
-uncommitted and awaits review. The 26 local research reports under
-`nexus/research/phase-2b.4/` remain untracked and unchanged.
+complete. The changes passed read-only review and were committed locally in
+`370ec5d3c08d36f56fb1301c53b3e4057e947293`; this commit was not pushed. The
+26 local research reports under `nexus/research/phase-2b.4/` remain untracked
+and unchanged.
 
 ## Next steps
 
