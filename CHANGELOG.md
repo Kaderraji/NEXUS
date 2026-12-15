@@ -8,9 +8,12 @@ is an artifact built and tested locally; it is not a published release.
 
 ## Candidate status
 
-- **`0.1.0-5` — local unsigned candidate, not published.** Built in test mode
-  from tag `v0.1.0-5` (peeled commit `118a622`) on Ubuntu 26.04. The local
-  artifacts live outside the repository and are unsigned. They were not built
+- **`0.1.0-5` — local unsigned candidate, not published.** Built in release
+  mode from tagged clean source, tag `v0.1.0-5` (peeled commit `118a622`), on
+  Ubuntu 26.04. Its provenance record reports `source-clean: yes` and
+  `release-candidate: yes`. This is a release-mode candidate build, not a
+  published release. The local artifacts live outside the repository, are
+  unsigned and remain unpublished. They were not built
   on the oldest supported distribution (Ubuntu 24.04) and should be superseded
   by a Noble build before any release decision. Nothing was uploaded.
 - **`0.1.0-4` — historical release candidate, not published.** Tagged

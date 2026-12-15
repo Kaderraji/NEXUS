@@ -94,8 +94,7 @@ a single-maintainer exception has not been granted.
 
 Continuous integration has five jobs: `lint`, `unit`, `packaging`,
 `noble-compatibility` and `graphical-webkit`. See
-[docs/STATUS.md](docs/STATUS.md) for the current evidence and open blockers, and
-[docs/MEMORY.md](docs/MEMORY.md) for engineering handoff notes.
+[docs/STATUS.md](docs/STATUS.md) for the current evidence and open blockers.
 
 ## License
 

@@ -23,8 +23,10 @@ Assessed after the M11.4F.7 local remediation commits on `feat/phase-1-foundatio
 - **Governance: FAIL.** There is no independent review; the single-maintainer
   exception is pending an owner decision; PR #1 is open and unmerged; the new
   commits are local only.
-- **Publication readiness: FAIL.** No package, tag, release, signature or
-  upload exists for `0.1.0-5`; there is no release authorization.
+- **Publication readiness: FAIL.** The local annotated tag `v0.1.0-5` exists
+  (object `facdb6d5`, peels to `118a622`), but it is not pushed to the remote.
+  No signed or published release, signature or upload exists for `0.1.0-5`;
+  there is no release authorization.
 
 ## Done
 
