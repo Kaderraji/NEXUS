@@ -13,9 +13,12 @@ is an artifact built and tested locally; it is not a published release.
   Ubuntu 26.04. Its provenance record reports `source-clean: yes` and
   `release-candidate: yes`. This is a release-mode candidate build, not a
   published release. The local artifacts live outside the repository, are
-  unsigned and remain unpublished. They were not built
-  on the oldest supported distribution (Ubuntu 24.04) and should be superseded
-  by a Noble build before any release decision. Nothing was uploaded.
+  unsigned and remain unpublished. They were not built or installed on the
+  oldest supported distribution (Ubuntu 24.04) and should be superseded by a
+  Noble build before any release decision. CI run `49649990734` tested branch
+  commit `072b6081`, not `0.1.0-5` or `118a622`; it did not test this
+  candidate. The tag remains local and unpushed. Nothing was signed or
+  uploaded.
 - **`0.1.0-4` — historical release candidate, not published.** Tagged
   `v0.1.0-4` (annotated tag `316e2bf`, peeled commit `d3ec8b9`). Built and
   tested on Ubuntu 24.04 (Noble) and checked on Ubuntu 26.04. It is kept as a
@@ -38,6 +41,10 @@ is an artifact built and tested locally; it is not a published release.
   record the local compiler prefix maps used at build time. The record and its
   hashes are unchanged, and the verifier passes.
 - Updated `docs/STATUS.md` and `docs/MEMORY.md` through this work.
+- Documentation synchronization (M11.4F.14A, 2026-12-15) corrected the status
+  and release notes to record the pushed branch head `072b6081` and hosted CI
+  run `49649990734`. No artifact was signed, built or published, and no
+  release authorization was granted.
 
 ### Release tooling and provenance (M11.2, 2026-12-13 to 2026-12-14)
 
@@ -65,9 +72,20 @@ is an artifact built and tested locally; it is not a published release.
 - Added the `graphical-webkit` CI job. It runs 37 WebKit graphical tests under
   Xvfb with no window manager or session bus, and requires 37 started tests and
   the exact `37 test(s) passed` summary.
-- Hosted runs verified the job, including run `49506076958` and the final audit
-  run `49543152648` on commit `aa8bd79`. Local commits after `aa8bd79` in this
-  remediation have not been pushed or run in hosted CI yet.
+- Hosted runs verified the job, including run `49506076958` and the final
+  audit run `49543152648` on commit `aa8bd79`.
+- Run `49649990734` (2026-12-15) passed all five jobs on commit
+  `072b6081d9a1203f7e7ce143cde3f6873bf70bdd`, the current head of PR #1. The
+  jobs were `lint`, `unit` (233 tests), `packaging` (provenance 61, release
+  entry 44, package builder 55 passed + 2 skipped, release verifier 66),
+  `noble-compatibility` and `graphical-webkit` (37/37). This run tested the
+  current branch commit only; it did not test `v0.1.0-5`.
+- In run `49649990734`, `noble-compatibility` on Ubuntu 24.04.5 built,
+  verified and installed the disposable `0.1.0-ci` package, launched NEXUS,
+  reached schema version 3 readiness, showed a visible window and shut down
+  cleanly. `0.1.0-ci` is a CI test package, not a published release and not
+  release candidate `0.1.0-5`. The run did not build or install `0.1.0-5` on
+  Noble.
 
 ## Known limits
 

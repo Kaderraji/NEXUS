@@ -4,29 +4,39 @@ Last updated: 2026-12-15
 
 ## Readiness
 
-Assessed after the M11.4F.7 local remediation commits on `feat/phase-1-foundation`
-(on top of `aa8bd79`). Nothing in this gate was pushed or published.
+Assessed at branch `feat/phase-1-foundation`, HEAD
+`072b6081d9a1203f7e7ce143cde3f6873bf70bdd`, which is pushed to
+`origin/feat/phase-1-foundation` and is the head of PR #1. Hosted CI run
+`49649990734` passed all five jobs on that exact commit (`lint`, `unit`,
+`packaging`, `noble-compatibility`, `graphical-webkit`). No signed or
+published release exists.
 
-- **Technical readiness: PASS locally, hosted CI pending.** 233 headless tests
-  pass; `make prov-test` runs all four release-tooling suites (61, 44, 56 pass
-  + 1 skipped locally, 66 pass); `make lint` passes script syntax with
-  `rustfmt`/`clippy` skipped locally (not installed). Hosted `lint` passed on an
-  earlier commit; the new local commits have not run in hosted CI because no
-  push was authorized.
+- **Technical readiness: PASS (hosted CI).** Hosted run `49649990734` passed
+  on `072b6081`: 233 headless unit tests, all four release-tooling suites
+  (provenance 61, release entry 44, package builder 55 passed + 2 skipped,
+  release verifier 66), lint with pinned rustfmt and Clippy 1.93.1, and the
+  WebKit graphical suite 37/37. Local `rustfmt`/`clippy` are not installed, so
+  those two local gates remain skipped; hosted CI verified them.
 - **Artifact/provenance readiness: CONDITIONAL.** The local `0.1.0-5` candidate
   is unsigned and was built on Ubuntu 26.04. The provenance format document now
   matches the record; the verifier passes and hashes are unchanged. A Noble
-  release-mode build and a signing decision are still needed.
-- **Platform compatibility: CONDITIONAL.** Ubuntu 24.04 (Noble) compatibility is
-  verified in CI for a disposable `0.1.0-ci` package; Ubuntu 26.04 is tested.
-  GNOME Shell integration and native Wayland remain unverified.
-- **Governance: FAIL.** There is no independent review; the single-maintainer
-  exception is pending an owner decision; PR #1 is open and unmerged; the new
-  commits are local only.
+  release-mode build and a signing decision are still needed. The CI package
+  `0.1.0-ci` is a disposable test package built in the Noble job; it is not
+  `0.1.0-5`, not a candidate release and not published.
+- **Platform compatibility: CONDITIONAL.** Ubuntu 24.04.5 (Noble) compatibility
+  is verified in hosted CI for the disposable `0.1.0-ci` package: the job
+  built, verified and installed it, launched NEXUS, reached database readiness
+  at schema version 3, showed a visible window, and shut down cleanly with exit
+  code 0 and no surviving NEXUS process. This does not verify `0.1.0-5`.
+  Ubuntu 26.04 is tested. GNOME Shell integration and native Wayland remain
+  unverified.
+- **Governance: FAIL.** Independent review remains outstanding; the
+  single-maintainer exception is pending an owner decision; PR #1 remains open
+  and unmerged.
 - **Publication readiness: FAIL.** The local annotated tag `v0.1.0-5` exists
-  (object `facdb6d5`, peels to `118a622`), but it is not pushed to the remote.
-  No signed or published release, signature or upload exists for `0.1.0-5`;
-  there is no release authorization.
+  (object `facdb6d5`, peels to `118a622`) and remains unpushed; remote tags
+  contain only `v0.1.0-4`. No signed or published release exists for `0.1.0-5`,
+  and no release authorization has been granted.
 
 ## Done
 
@@ -666,26 +676,42 @@ Assessed after the M11.4F.7 local remediation commits on `feat/phase-1-foundatio
     `docs(packaging): avoid local build host path in candidate note`: the
     packaging README keeps the `0.1.0-5` note generic instead of naming the
     build host path.
-  - This STATUS/MEMORY update is the final local commit of the gate. Nothing was
-    pushed, fetched, tagged, signed, uploaded or changed on PR #1.
+  - At that gate the STATUS/MEMORY update was the final local commit. Nothing
+    was pushed, fetched, tagged, signed, uploaded or changed on PR #1 at that
+    time.
   - Verified after the code/test changes: `make prov-test` exit 0 (61, 44, 56
     pass + 1 skip, 66 pass); `cargo test --locked` 233 passed, 0 failed;
     `make lint` exit 0 with fmt/clippy SKIPPED locally; `git diff --check`
     clean.
+- **Phase 2B.4 M11.4F.14A** — documentation synchronization (2026-12-15).
+  - The M11.4F.7 commits were pushed to `origin/feat/phase-1-foundation`, and
+    hosted CI run `49649990734` succeeded on exact HEAD `072b6081` with all
+    five jobs passing: `lint`, `unit` (233 tests), `packaging` (61, 44, 55 + 2
+    skipped, 66), `noble-compatibility` (Ubuntu 24.04.5, disposable `0.1.0-ci`
+    build, install, launch, schema 3 readiness, visible window, clean shutdown,
+    no surviving process) and `graphical-webkit` (37/37).
+  - `docs/STATUS.md` and `CHANGELOG.md` were corrected to describe this state.
+    The validation was read-only with respect to the hosted evidence; no
+    commit, push, PR change, tag or release action was taken in this gate.
+  - CI run `49649990734` tested `072b6081`, not `v0.1.0-5` / `118a622`. It did
+    not build or install `0.1.0-5` on Noble; the Noble job tested only the
+    disposable `0.1.0-ci` package.
 
 ## In progress
 
-Nothing is mid-change. `feat/phase-1-foundation` carries the M11.4F.7 local
-commits on top of `aa8bd79`; they are not pushed. PR #1 still points at
-`aa8bd79`. The 26 local research reports under `nexus/research/phase-2b.4/`
-remain untracked and unchanged.
+Nothing is mid-change in the runtime or tooling. `feat/phase-1-foundation` is
+at `072b6081d9a1203f7e7ce143cde3f6873bf70bdd`, pushed to the remote, and PR #1
+points at that commit. The M11.4F.14A documentation synchronization is
+uncommitted and awaits review. The 26 local research reports under
+`nexus/research/phase-2b.4/` remain untracked and unchanged.
 
 ## Next steps
 
-1. Push the M11.4F.7 local commits when the owner authorizes it, and verify
-   hosted CI on the new HEAD. Do not push while this gate is stopped.
-2. Independent review of PR #1 remains required. The single-maintainer
-   exception decision is PENDING. Do not merge without explicit authorization.
+1. Independent review of PR #1 at `072b6081` remains required. The
+   single-maintainer exception decision is PENDING. Do not merge without
+   explicit authorization.
+2. Keep the local `v0.1.0-5` tag unpushed; it is not tested by run
+   `49649990734` and is not a published release.
 3. Build the next release-mode candidate on Ubuntu 24.04 (Noble) from a clean
    annotated tag. It should supersede the local unsigned `0.1.0-5` candidate
    that was built on Ubuntu 26.04.
@@ -699,8 +725,8 @@ remain untracked and unchanged.
 
 ## Blockers
 
-- **Technical:** new commits have not run in hosted CI; local `rustfmt` and
-  `clippy` are not installed, so only hosted CI has verified those gates.
+- **Technical:** current commits `072b6081` passed hosted CI; local `rustfmt`
+  and `clippy` are not installed, so only hosted CI has verified those gates.
 - **Artifact/provenance:** no signed release-mode artifact exists. `0.1.0-5` is
   a local unsigned candidate built on Ubuntu 26.04.
 - **Platform compatibility:** GNOME Shell integration and native Wayland are
