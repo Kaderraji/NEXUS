@@ -536,6 +536,72 @@ jobs:
           xvfb_pid=""
           xvfb_exe=""
 
+          # The expected Xvfb executable, resolved canonically. The identity
+          # check below compares `/proc/<pid>/exe` with this exact path, so the
+          # path must come from the same command the job launches, not from a
+          # process name match.
+          resolve_xvfb_exe() {
+            path="$(command -v Xvfb 2>/dev/null)" || path=""
+            [ -n "$path" ] || return 1
+            resolved="$(readlink -f "$path" 2>/dev/null)" || resolved=""
+            [ -n "$resolved" ] || return 1
+            [ -x "$resolved" ] || return 1
+            printf '%s\n' "$resolved"
+          }
+
+          # A background PID is a shell wrapper until the child completes
+          # `execve`. On a hosted runner the read of `/proc/<pid>/exe` can win
+          # that race and return `/usr/bin/bash`, which then never matches the
+          # real Xvfb and makes cleanup refuse to signal its own process
+          # (hosted run 49400951811). So poll until the executable is the
+          # expected Xvfb, with a bounded deadline, and fail closed if it never
+          # appears. Prints the recorded executable on success.
+          establish_xvfb_identity() {
+            pid="$1"
+            expected="$2"
+            attempts="${3:-200}"
+            observed=""
+            i=0
+            while [ "$i" -lt "$attempts" ]; do
+              i=$((i + 1))
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "Xvfb exited before its executable identity was established" >&2
+                return 1
+              fi
+              observed="$(readlink "/proc/$pid/exe" 2>/dev/null)" || observed=""
+              if [ -n "$observed" ] && [ "$observed" = "$expected" ]; then
+                printf '%s\n' "$observed"
+                return 0
+              fi
+              sleep 0.05
+            done
+            echo "the Xvfb executable identity was not established within the startup deadline" >&2
+            echo "expected executable '$expected', last observed '${observed:-unreadable}'" >&2
+            return 1
+          }
+
+          # Print the version of the exact executable used for identity, so the
+          # log proves which binary the job trusts. Xvfb has no `-version`
+          # option, so the version is read from the package that owns this exact
+          # path. A failing probe is reported but does not mask the suite status.
+          print_xvfb_version() {
+            expected="$1"
+            echo "Xvfb executable: $expected"
+            owner="$(dpkg-query -S "$expected" 2>/dev/null)" || owner=""
+            if [ -n "$owner" ]; then
+              pkg="${owner%%:*}"
+              echo "Xvfb package: $owner"
+              version="$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null)" || version=""
+              if [ -n "$version" ]; then
+                echo "Xvfb version: $version (package $pkg owns $expected)"
+              else
+                echo "Xvfb version: the package version could not be read" >&2
+              fi
+            else
+              echo "Xvfb version: no package owns $expected; version not available" >&2
+            fi
+          }
+
           # A PID is not an identity: the number is reused after the process
           # exits, and `kill -0` only proves that some process holds the number.
           # `/proc/<pid>/exe` names the executable of the process that holds the
@@ -593,7 +659,7 @@ jobs:
               elif [ "$identity" -eq 2 ]; then
                 current_exe="$(readlink "/proc/$xvfb_pid/exe" 2>/dev/null)" || current_exe=""
                 echo "cleanup: not signalling PID $xvfb_pid: it is alive but is not the Xvfb this job started" >&2
-                echo "cleanup: expected executable '$xvfb_exe', current executable '${current_exe:-unreadable}'" >&2
+                echo "cleanup: expected executable '${xvfb_exe:-not established}', current executable '${current_exe:-unreadable}'" >&2
               else
                 echo "cleanup: PID $xvfb_pid is already gone; nothing to stop" >&2
               fi
@@ -620,22 +686,29 @@ jobs:
 
           probe | awk '{print $1}' | sort -u > "$baseline" || true
 
+          expected_xvfb="$(resolve_xvfb_exe)" || expected_xvfb=""
+          if [ -z "$expected_xvfb" ]; then
+            echo "the Xvfb executable could not be resolved; refusing to start a display it could not verify" >&2
+            exit 1
+          fi
+
           Xvfb :99 -screen 0 1280x800x24 -nolisten tcp > "$xvfb_log" 2>&1 &
           xvfb_pid=$!
 
-          # Record the executable behind the PID this job just started. Without
-          # that record the trap could not prove that it is signalling its own
-          # Xvfb, so the job stops here instead of running unprotected.
-          for _ in $(seq 1 40); do
-            xvfb_exe="$(readlink "/proc/$xvfb_pid/exe" 2>/dev/null)" || xvfb_exe=""
-            if [ -n "$xvfb_exe" ]; then break; fi
-            sleep 0.05
-          done
-          if [ -z "$xvfb_exe" ]; then
-            echo "the Xvfb executable identity could not be recorded; refusing to run without cleanup protection" >&2
+          # Record the executable behind the PID this job just started, but only
+          # after the background child has completed `execve`. Without that
+          # record the trap could not prove that it is signalling its own Xvfb,
+          # so the job stops here instead of running unprotected, and the trap
+          # sends no signal because `xvfb_exe` stayed empty.
+          if ! xvfb_exe="$(establish_xvfb_identity "$xvfb_pid" "$expected_xvfb")"; then
+            xvfb_exe=""
+            echo "the Xvfb executable identity could not be established; refusing to run without cleanup protection" >&2
+            echo "--- Xvfb log ---" >&2
+            cat "$xvfb_log" >&2 || true
             exit 1
           fi
           echo "Xvfb $xvfb_pid executable: $xvfb_exe"
+          print_xvfb_version "$expected_xvfb"
 
           ready=0
           for _ in $(seq 1 60); do

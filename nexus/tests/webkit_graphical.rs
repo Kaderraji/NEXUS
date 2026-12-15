@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -193,6 +193,111 @@ impl HangingServer {
     fn url(&self) -> String {
         format!("http://{}/", self._listener.local_addr().unwrap())
     }
+}
+
+/// A one-shot server that holds one attachment response open until released.
+///
+/// The response headers and first half of the body are sent before `started`
+/// becomes true. The remaining half is sent only after `release`. The test uses
+/// this as a durable "download is in flight" point, so it does not have to
+/// observe the short-lived `.part` file.
+struct HeldDownload {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    started: Arc<AtomicBool>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl HeldDownload {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let flag = Arc::clone(&stop);
+        let started_thread = Arc::clone(&started);
+        let release_thread = Arc::clone(&release);
+        std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let started = Arc::clone(&started_thread);
+                        let release = Arc::clone(&release_thread);
+                        std::thread::spawn(move || {
+                            let _ = respond_held_attachment(stream, 0, &started, &release);
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            stop,
+            started,
+            release,
+        }
+    }
+
+    fn url(&self, index: usize) -> String {
+        format!("http://{}/held/{index}", self.addr)
+    }
+
+    fn is_started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    fn release(&self) {
+        let (lock, ready) = &*self.release;
+        *lock.lock().unwrap() = true;
+        ready.notify_all();
+    }
+}
+
+impl Drop for HeldDownload {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.release();
+    }
+}
+
+fn respond_held_attachment(
+    mut stream: TcpStream,
+    index: usize,
+    started: &AtomicBool,
+    release: &(Mutex<bool>, Condvar),
+) -> std::io::Result<()> {
+    let body = attachment_body(index);
+    let filename = percent_encode(&attachment_filename(index));
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=UTF-8''{filename}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    let bytes = body.as_bytes();
+    stream.write_all(&bytes[..bytes.len() / 2])?;
+    stream.flush()?;
+    started.store(true, Ordering::SeqCst);
+    let (lock, ready) = release;
+    let mut released = lock.lock().unwrap();
+    while !*released {
+        let (guard, timeout) = ready
+            .wait_timeout(released, Duration::from_secs(30))
+            .unwrap();
+        released = guard;
+        if timeout.timed_out() {
+            break;
+        }
+    }
+    drop(released);
+    stream.write_all(&bytes[bytes.len() / 2..])?;
+    stream.flush()
 }
 
 fn respond(mut stream: TcpStream) -> std::io::Result<()> {
@@ -1996,6 +2101,18 @@ fn saved_files(events: &Events) -> Vec<String> {
         .collect()
 }
 
+fn saved_directories(events: &Events) -> Vec<String> {
+    events
+        .seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            WebEvent::DownloadSaved { directory, .. } => Some(directory.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn download_failures(events: &Events) -> Vec<String> {
     events
         .seen
@@ -2909,32 +3026,83 @@ fn g_applications_download_into_separate_directories() {
         && events_b.loaded()));
 
     runtime_a.load(&server.url("/attachment/0")).unwrap();
-    assert!(pump_until(Duration::from_secs(20), || !saved_files(
-        &events_a
-    )
-    .is_empty()));
+    assert!(
+        pump_until(Duration::from_secs(20), || !saved_files(&events_a)
+            .is_empty()
+            || !download_failures(&events_a).is_empty()),
+        "application A's download did not finish; failures={:?}",
+        download_failures(&events_a)
+    );
+    assert_eq!(
+        download_failures(&events_a),
+        Vec::<String>::new(),
+        "application A's download failed"
+    );
+    assert_eq!(saved_files(&events_a), vec!["report.txt".to_string()]);
 
-    // B starts a slow download; closing A must not cancel it.
-    runtime_b.load(&server.url("/slow/0")).unwrap();
-    let directory_b = app_download_dir(&home, &second);
-    assert!(pump_until(Duration::from_secs(20), || any_part_file(
-        &directory_b
-    )));
+    // B starts a slow download; closing A must not cancel it. The server holds
+    // the response open until the test has a durable "request started" signal,
+    // so no transient `.part` file has to be observed. Closing A happens while
+    // B's response is still open; the durable DownloadSaved event then proves
+    // the download completed after A went away.
+    let held = HeldDownload::start();
+    runtime_b.load(&held.url(0)).unwrap();
+    assert!(
+        pump_until(Duration::from_secs(20), || held.is_started()),
+        "application B's download request did not start; failures={:?}",
+        download_failures(&events_b)
+    );
+    assert!(
+        saved_files(&events_b).is_empty(),
+        "application B finished before the held response was released"
+    );
     drop(runtime_a);
+    held.release();
 
     assert!(
         pump_until(Duration::from_secs(30), || !saved_files(&events_b)
-            .is_empty()),
-        "closing one application cancelled another application's download"
+            .is_empty()
+            || !download_failures(&events_b).is_empty()),
+        "closing one application cancelled another application's download; failures={:?}",
+        download_failures(&events_b)
     );
+    assert_eq!(
+        download_failures(&events_b),
+        Vec::<String>::new(),
+        "application B's download failed"
+    );
+    assert_eq!(saved_files(&events_b), vec!["report.txt".to_string()]);
     let directory_a = app_download_dir(&home, &first);
+    let directory_b = app_download_dir(&home, &second);
     assert_ne!(directory_a, directory_b);
     assert!(directory_a.ends_with(first.id.to_string()));
     assert!(directory_b.ends_with(second.id.to_string()));
+    assert_eq!(
+        saved_directories(&events_a),
+        vec![directory_a.display().to_string()],
+        "application A's download was misattributed"
+    );
+    assert_eq!(
+        saved_directories(&events_b),
+        vec![directory_b.display().to_string()],
+        "application B's download was misattributed"
+    );
     for directory in [&directory_a, &directory_b] {
         assert_eq!(
             fs::read(directory.join("report.txt")).unwrap(),
             attachment_body(0).as_bytes()
+        );
+        assert!(
+            !any_part_file(directory),
+            "a temporary download artifact remains in {}: {:?}",
+            directory.display(),
+            file_names(directory)
+        );
+        assert_eq!(
+            file_names(directory),
+            vec!["report.txt".to_string()],
+            "unexpected files remain in {}",
+            directory.display()
         );
     }
     println!(
