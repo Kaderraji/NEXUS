@@ -128,10 +128,12 @@ jobs:
         run: cargo test --locked
 
   # ---------------------------------------------------------------------------
-  # The release-tooling suites: provenance (61), release entry point (44) and
+  # The release-tooling suites: provenance (61), release entry point (44),
   # package builder (55 pass, 2 skipped on this runner: package identity across
-  # filesystems and no non-English locale). 160 assertions pass in total.
-  # They build only a disposable toy crate; no project artifact is produced.
+  # filesystems and no non-English locale) and signed-manifest verifier (66).
+  # 226 assertions pass in total. The verifier suite uses disposable GnuPG test
+  # keys only; no production key is read. The suites build only a disposable
+  # toy crate; no project artifact is produced.
   # ---------------------------------------------------------------------------
   packaging:
     name: packaging

@@ -63,10 +63,12 @@ lint: app-fmt app-lint
 	@for f in $(RELEASE)/*.sh nexus/packaging/*.sh; do bash -n "$$f" || exit 1; done
 	@echo "lint: python and bash syntax OK"
 
-# Release tooling: provenance writer/verifier, the release entry point and the
-# packaging script. The release suite builds a toy crate in a temporary
-# repository; no project artifact and no network is used.
+# Release tooling: provenance writer/verifier, the release entry point, the
+# packaging script and the signed-manifest verifier. The suites build only a
+# toy crate in temporary repositories and use disposable test keys; no project
+# artifact, production key or network is used.
 prov-test:
 	bash $(RELEASE)/test-nexus-provenance.sh
 	bash $(RELEASE)/test-build-release.sh
 	bash nexus/packaging/test-build-deb.sh
+	bash $(RELEASE)/test-nexus-release.sh
