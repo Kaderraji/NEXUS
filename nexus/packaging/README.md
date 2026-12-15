@@ -7,9 +7,11 @@ and no APT repository.
 
 ## Build
 
-Do this inside the target release environment (Ubuntu 24.04 LTS for the current
-artifact), because `dpkg-shlibdeps` reads the real shared libraries of that
-system and writes the `Depends` line from them.
+Do this inside the target release environment (Ubuntu 24.04 LTS, the oldest
+supported distribution), because `dpkg-shlibdeps` reads the real shared
+libraries of that system and writes the `Depends` line from them. The local
+`0.1.0-5` candidate was built on Ubuntu 26.04; it should be superseded by a
+Noble build before any release decision.
 
 `Maintainer` and `Homepage` are fixed values: `Kader Raji
 <kaderraji9@gmail.com>` and `https://github.com/Kaderraji/NEXUS`. The changelog
@@ -45,7 +47,7 @@ Safety rules (M11.2 Gate C2):
 - `0.1.0-4` is refused unless `--allow-historical` is given. Do not pass that
   flag for a new build.
 - An existing `.deb` in the output directory is refused unless `--overwrite`
-  is given. Nothing pre-existing is replaced by accident, and the published
+  is given. Nothing pre-existing is replaced by accident, and the historical
   `0.1.0-4` package can not be overwritten by a plain run.
 - The package is assembled in a private temporary tree and written to a hidden
   temporary file first. A failed run leaves neither a half-written package nor
@@ -75,7 +77,7 @@ it exits. Release mode needs a clean index and worktree, an explicit
 `rust-toolchain.toml`, and a version that starts with the `Cargo.toml` source
 version (the same rule as `build-deb.sh`, and it is checked before any
 repository query, output path or build). It refuses version `0.1.0-4`, the
-published historical candidate, and it never creates or moves a tag. `--test-mode` builds a local
+historical candidate, and it never creates or moves a tag. `--test-mode` builds a local
 experiment from an uncommitted tree and marks the record `source-clean: no`,
 `release-candidate: no`; `nexus-provenance verify --require-release` rejects
 such a record.
@@ -137,11 +139,30 @@ NEXUS starts and runs WebKit applications without either of them.
 
 ## Install and remove
 
+**Nothing is published.** There is no public download, no APT repository and no
+published package. No install command below can fetch an artifact from the
+internet.
+
+### Historical: `0.1.0-4` candidate
+
+The `0.1.0-4` package was a release candidate built on Ubuntu 24.04 (Noble). It
+was never published. The commands are kept only to describe how that historical
+package was installed on a test machine when the `.deb` file was at hand:
+
 ```sh
+# HISTORICAL: requires a local nexus-desktop_0.1.0-4_amd64.deb; not public.
 sudo apt install ./nexus-desktop_0.1.0-4_amd64.deb   # resolves the dependencies
 sudo apt remove nexus-desktop                        # keeps user data
 sudo apt purge nexus-desktop                         # also keeps user data
 ```
+
+### Local unsigned candidate: `0.1.0-5`
+
+`0.1.0-5` is a local, unsigned test candidate built on Ubuntu 26.04. It is not a
+published package and there is no public file to download. It exists only as a
+local build output (for example under `/home/derka/Documents/Proj/nexus-d3-artifacts/0.1.0-5/`
+on the build host). Do not add a download link or an install command for it
+until a signed, authorized release exists.
 
 User data lives in `$XDG_DATA_HOME/nexus` (`~/.local/share/nexus` by default):
 the database, profiles, downloads, icons and the log. Package removal never
@@ -150,8 +171,9 @@ touches it, and a reinstall reuses it. Settings live in
 
 ## Not done here
 
-- No package signing, no APT repository, no upload.
-- `0.1.0-4` is a release candidate, not a published release.
+- No package signing, no APT repository, no upload, no published release.
+- Both `0.1.0-4` and `0.1.0-5` are candidates, not published releases. The
+  `0.1.0-5` candidate is local and unsigned and was built on Ubuntu 26.04.
 - Reproducibility is measured, not promised. Two test-mode builds from one
   commit in different absolute directories gave a byte-identical executable and
   a byte-identical `.deb` on one host, and the package is byte-identical when
