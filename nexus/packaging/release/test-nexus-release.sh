@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Deterministic tests for packaging/release/nexus-release (M11.1).
 #
-# Disposable test keys only. Everything happens in a temporary directory that
-# is removed on exit. No real key, no repository file and no historical package
-# is modified.
+# Disposable test keys and a deterministic test package fixture only.
+# Everything is created in a temporary directory that is removed on exit. No
+# real key, no repository file and no historical package is read or modified.
 #
 # Usage: bash packaging/release/test-nexus-release.sh
 # Exit: 0 if every case passed, nonzero otherwise.
@@ -14,13 +14,24 @@ umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 TOOL="$HERE/nexus-release"
-CANDIDATE="$REPO/target/deb/nexus-desktop_0.1.0-4_amd64.deb"
-CANDIDATE_SHA=92a4b9ee1442d346543db7450b8d21c1844c973e2baf0bd3ddc2caf11a354214
+BUILD_DEB="$REPO/packaging/build-deb.sh"
+FIXTURE_VERSION="0.1.0-9"
+FIXTURE_ARCH="amd64"
+FIXTURE_NAME="nexus-desktop_${FIXTURE_VERSION}_${FIXTURE_ARCH}.deb"
+FIXTURE_SDE=1797156000
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/nexus-m11-1-tests.XXXXXX")
 chmod 700 "$TMP"
 cleanup() { rm -rf -- "$TMP"; }
 trap cleanup EXIT INT TERM
+
+for tool in dpkg-deb dpkg-shlibdeps gpg python3; do
+  command -v "$tool" >/dev/null 2>&1 || {
+    echo "error: $tool is required by this suite and is not installed" >&2
+    exit 1
+  }
+done
+[ -x /bin/true ] || { echo "error: /bin/true is missing" >&2; exit 1; }
 
 PASSED=0
 FAILED=0
@@ -81,8 +92,35 @@ wait_until() {
 echo "== M11.1 tool tests =="
 echo "tool: $("$TOOL" --help 2>&1 | head -1 || true)"
 
-BEFORE_SHA=$(sha256sum "$CANDIDATE" | awk '{print $1}')
-if [ "$BEFORE_SHA" = "$CANDIDATE_SHA" ]; then
+# Self-contained deterministic package fixture. It is built inside the
+# temporary directory with the repository packaging script, an explicit test
+# version and architecture, a fixed SOURCE_DATE_EPOCH and a real executable
+# payload. No ignored artifact from target/deb is used.
+FIXTURE_DIR="$TMP/fixture-package"
+mkdir -p "$FIXTURE_DIR"
+if ! bash "$BUILD_DEB" --binary /bin/true --version "$FIXTURE_VERSION" \
+    --arch "$FIXTURE_ARCH" --out "$FIXTURE_DIR" \
+    --source-date-epoch "$FIXTURE_SDE" >"$TMP/fixture-build.log" 2>&1; then
+  fail "build deterministic release fixture" "$(tail -2 "$TMP/fixture-build.log")"
+  exit 1
+fi
+FIXTURE="$FIXTURE_DIR/$FIXTURE_NAME"
+if [ ! -s "$FIXTURE" ]; then
+  fail "build deterministic release fixture" "missing $FIXTURE_NAME"
+  exit 1
+fi
+if [ "$(dpkg-deb -f "$FIXTURE" Package)" != "nexus-desktop" ] || \
+   [ "$(dpkg-deb -f "$FIXTURE" Version)" != "$FIXTURE_VERSION" ] || \
+   [ "$(dpkg-deb -f "$FIXTURE" Architecture)" != "$FIXTURE_ARCH" ]; then
+  fail "deterministic release fixture metadata" "unexpected Package/Version/Architecture"
+  exit 1
+fi
+FIXTURE_SHA=$(sha256sum "$FIXTURE" | awk '{print $1}')
+
+# The generated fixture is the only candidate this suite reads. These checks
+# guard its initial and final state.
+BEFORE_SHA=$(sha256sum "$FIXTURE" | awk '{print $1}')
+if [ "$BEFORE_SHA" = "$FIXTURE_SHA" ]; then
   pass "candidate checksum before tests"
 else
   fail "candidate checksum before tests" "$BEFORE_SHA"
@@ -138,7 +176,7 @@ mkdir -m 700 "$EMPTY_HOME"
 
 ART="$TMP/artifacts"
 mkdir -m 700 "$ART"
-cp -- "$CANDIDATE" "$ART/nexus-desktop_0.1.0-4_amd64.deb"
+cp -- "$FIXTURE" "$ART/$FIXTURE_NAME"
 printf 'release notes placeholder\n' >"$ART/notes.txt"
 
 # ---------------------------------------------------------------------------
@@ -158,7 +196,7 @@ expect_ok "P4 verify with an explicit expected artifact list" -- \
   "$TOOL" verify-release --directory "$ART" --manifest "$ART/SHA256SUMS" \
     --signature "$ART/SHA256SUMS.asc" --keyring "$TMP/pub-both.gpg" \
     --expected-fingerprint "$TEST_FPR" \
-    --artifact nexus-desktop_0.1.0-4_amd64.deb --artifact notes.txt
+    --artifact "$FIXTURE_NAME" --artifact notes.txt
 expect_ok "P5 verify with an armored public key file" -- \
   "$TOOL" verify-release --directory "$ART" --manifest "$ART/SHA256SUMS" \
     --signature "$ART/SHA256SUMS.asc" --public-key "$TMP/pub-both.asc" \
@@ -167,7 +205,7 @@ expect_ok "P5 verify with an armored public key file" -- \
 # NEXUS-typical layout: one artifact, default manifest and signature names.
 ONE="$TMP/one"
 mkdir -m 700 "$ONE"
-cp -- "$CANDIDATE" "$ONE/nexus-desktop_0.1.0-4_amd64.deb"
+cp -- "$FIXTURE" "$ONE/$FIXTURE_NAME"
 expect_ok "P7 single-artifact release end to end" -- bash -c '
   set -e
   "'"$TOOL"'" create-manifest --directory "'"$ONE"'" >/dev/null
@@ -184,7 +222,7 @@ expect_ok "P7 single-artifact release end to end" -- bash -c '
 # N1 modified artifact after signing
 N1="$TMP/n1"; mkdir -m 700 "$N1"
 cp -- "$ART"/* "$N1"/ 2>/dev/null
-printf 'x' >>"$N1/nexus-desktop_0.1.0-4_amd64.deb"
+printf 'x' >>"$N1/$FIXTURE_NAME"
 expect_fail "N1 modified package after signing" 1 -- \
   "$TOOL" verify-release --directory "$N1" --manifest "$N1/SHA256SUMS" \
     --signature "$N1/SHA256SUMS.asc" --gpg-home "$KEY_HOME" \
@@ -312,10 +350,10 @@ expect_fail "N9 path traversal entry" 1 -- \
 # N10 symlink to a file outside the artifact directory
 N10="$TMP/n10"; mkdir -m 700 "$N10"
 cp -- "$ART"/* "$N10"/
-cp -- "$CANDIDATE" "$TMP/outside.deb"
-ln -s "$TMP/outside.deb" "$N10/nexus-desktop_0.1.0-4_amd64.deb.link"
+cp -- "$FIXTURE" "$TMP/outside.deb"
+ln -s "$TMP/outside.deb" "$N10/$FIXTURE_NAME.link"
 HASH_OUT=$(sha256sum "$TMP/outside.deb" | awk '{print $1}')
-printf '%s  nexus-desktop_0.1.0-4_amd64.deb.link\n' "$HASH_OUT" >"$N10/SHA256SUMS"
+printf '%s  %s.link\n' "$HASH_OUT" "$FIXTURE_NAME" >"$N10/SHA256SUMS"
 "$TOOL" sign-manifest --manifest "$N10/SHA256SUMS" \
   --signature "$N10/SHA256SUMS.asc" --signing-key "$TEST_FPR" --gpg-home "$KEY_HOME" \
   --overwrite >/dev/null 2>&1
@@ -326,7 +364,7 @@ expect_fail "N10 symlink artifact entry" 1 -- \
 
 # N10b symlink in the directory must be refused by manifest creation
 N10B="$TMP/n10b"; mkdir -m 700 "$N10B"
-cp -- "$CANDIDATE" "$N10B/real.deb"
+cp -- "$FIXTURE" "$N10B/real.deb"
 ln -s "$TMP/outside.deb" "$N10B/link.deb"
 expect_fail "N10b create-manifest refuses a symlink in the directory" 1 -- \
   "$TOOL" create-manifest --directory "$N10B"
@@ -530,7 +568,7 @@ fi
 
 SUB_ART="$TMP/sub-artifacts"
 mkdir -m 700 "$SUB_ART"
-cp -- "$CANDIDATE" "$SUB_ART/nexus-desktop_0.1.0-4_amd64.deb"
+cp -- "$FIXTURE" "$SUB_ART/$FIXTURE_NAME"
 "$TOOL" create-manifest --directory "$SUB_ART" >/dev/null 2>&1
 
 if "$TOOL" sign-manifest --manifest "$SUB_ART/SHA256SUMS" \
@@ -603,7 +641,7 @@ expect_fail "S6c unrelated signing-subkey fingerprint rejected" 1 -- \
 
 UNREL_ART="$TMP/unrel-artifacts"
 mkdir -m 700 "$UNREL_ART"
-cp -- "$CANDIDATE" "$UNREL_ART/nexus-desktop_0.1.0-4_amd64.deb"
+cp -- "$FIXTURE" "$UNREL_ART/$FIXTURE_NAME"
 "$TOOL" create-manifest --directory "$UNREL_ART" >/dev/null 2>&1
 if "$TOOL" sign-manifest --manifest "$UNREL_ART/SHA256SUMS" \
     --signature "$UNREL_ART/SHA256SUMS.asc" --signing-key "$UNREL_PRIMARY" \
@@ -642,7 +680,7 @@ E1_EPOCH=$(gpg --homedir "$E1_HOME" --batch --with-colons --list-keys |
 if [ -n "$E1_FPR" ] && [ -n "$E1_EPOCH" ] && [ "$E1_EPOCH" -gt 0 ] 2>/dev/null; then
   E1_ART="$TMP/e1-artifacts"
   mkdir -m 700 "$E1_ART"
-  cp -- "$CANDIDATE" "$E1_ART/nexus-desktop_0.1.0-4_amd64.deb"
+  cp -- "$FIXTURE" "$E1_ART/$FIXTURE_NAME"
   "$TOOL" create-manifest --directory "$E1_ART" >/dev/null 2>&1
   if "$TOOL" sign-manifest --manifest "$E1_ART/SHA256SUMS" \
       --signature "$E1_ART/SHA256SUMS.asc" --signing-key "$E1_FPR" \
@@ -685,7 +723,7 @@ E2_FPR=$(gpg --homedir "$E2_HOME" --batch --with-colons --list-keys |
   awk -F: '$1=="fpr"{print $10; exit}')
 E2_ART="$TMP/e2-artifacts"
 mkdir -m 700 "$E2_ART"
-cp -- "$CANDIDATE" "$E2_ART/nexus-desktop_0.1.0-4_amd64.deb"
+cp -- "$FIXTURE" "$E2_ART/$FIXTURE_NAME"
 "$TOOL" create-manifest --directory "$E2_ART" >/dev/null 2>&1
 if [ -n "$E2_FPR" ] &&
    gpg --homedir "$E2_HOME" --batch --no-tty --pinentry-mode loopback --passphrase '' \
@@ -728,8 +766,8 @@ else
   pass "no private key material in packaging/"
 fi
 
-AFTER_SHA=$(sha256sum "$CANDIDATE" | awk '{print $1}')
-if [ "$AFTER_SHA" = "$CANDIDATE_SHA" ]; then
+AFTER_SHA=$(sha256sum "$FIXTURE" | awk '{print $1}')
+if [ "$AFTER_SHA" = "$FIXTURE_SHA" ]; then
   pass "candidate checksum after tests"
 else
   fail "candidate checksum after tests" "$AFTER_SHA"
