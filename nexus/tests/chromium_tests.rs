@@ -86,12 +86,14 @@ fn check_required_browser(brand: Brand, search: &Search) {
 
 /// Brave is optional on a host: GitHub's `ubuntu-26.04` runner installs Chrome
 /// but not Brave. Only a genuinely absent Brave is skipped, and the reason is
-/// printed. An installed Brave that cannot be discovered still fails.
+/// printed. CI runs the discovery test with `--nocapture` so this line is
+/// visible in the hosted log; without Brave it says `SKIP`, never tested.
+/// An installed Brave that cannot be discovered still fails.
 fn check_optional_browser(brand: Brand, search: &Search) {
     match check_installed(brand, search) {
         Ok(Some(_)) => {}
         Ok(None) => println!(
-            "chromium_tests: SKIP {} discovery: {}",
+            "chromium_tests: SKIP {} discovery (not installed; not tested): {}",
             brand.label(),
             DiscoveryError::NotFound(brand).describe(search)
         ),

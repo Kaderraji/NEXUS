@@ -90,6 +90,12 @@ jobs:
   # The existing headless test suite: 233 tests from `cargo test --locked` in
   # `nexus/`. The two graphical suites are `harness = false` and print a skip
   # message without a display; they are not run here.
+  #
+  # Brave is optional on this runner. The discovery test prints its skip line
+  # with `println!`, which libtest captures for a passing test, so a second
+  # step runs that test with `--nocapture`. Absence of Brave then appears in
+  # the hosted log as `chromium_tests: SKIP Brave discovery ...`; Chrome stays
+  # required and fails when it is missing.
   # ---------------------------------------------------------------------------
   unit:
     name: unit
@@ -126,6 +132,10 @@ jobs:
       - name: Run the headless test suite
         working-directory: nexus
         run: cargo test --locked
+
+      - name: Show the optional Brave discovery result
+        working-directory: nexus
+        run: cargo test --locked --test chromium_tests brave_is_discovered_when_installed -- --nocapture
 
   # ---------------------------------------------------------------------------
   # The release-tooling suites: provenance (61), release entry point (44),
