@@ -4,19 +4,24 @@ Last updated: 2026-12-15
 
 ## Readiness
 
-Assessed at branch `feat/phase-1-foundation`, HEAD
-`072b6081d9a1203f7e7ce143cde3f6873bf70bdd`, which is pushed to
-`origin/feat/phase-1-foundation` and is the head of PR #1. Hosted CI run
-`49649990734` passed all five jobs on that exact commit (`lint`, `unit`,
-`packaging`, `noble-compatibility`, `graphical-webkit`). No signed or
-published release exists.
+Assessed at branch `feat/phase-1-foundation`. The local branch contains the
+documentation synchronization commit
+`370ec5d3c08d36f56fb1301c53b3e4057e947293`, its status correction commit
+`b563c4447d90a82c92331eb01d0777bb219c02d5`, and the branch-status clarification
+in the current local commit. The remote PR head before the pending
+documentation push is `072b6081d9a1203f7e7ce143cde3f6873bf70bdd`. The last hosted
+CI-verified baseline is `072b6081d9a1203f7e7ce143cde3f6873bf70bdd`; hosted CI
+run `49649990734` passed all five jobs on that exact commit (`lint`, `unit`,
+`packaging`, `noble-compatibility`, `graphical-webkit`). It did not test the
+later documentation commits. No signed or published release exists.
 
-- **Technical readiness: PASS (hosted CI).** Hosted run `49649990734` passed
-  on `072b6081`: 233 headless unit tests, all four release-tooling suites
-  (provenance 61, release entry 44, package builder 55 passed + 2 skipped,
-  release verifier 66), lint with pinned rustfmt and Clippy 1.93.1, and the
-  WebKit graphical suite 37/37. Local `rustfmt`/`clippy` are not installed, so
-  those two local gates remain skipped; hosted CI verified them.
+- **Technical readiness: PASS (hosted CI at `072b6081`).** Hosted run
+  `49649990734` passed on `072b6081`: 233 headless unit tests, all four
+  release-tooling suites (provenance 61, release entry 44, package builder 55
+  passed + 2 skipped, release verifier 66), lint with pinned rustfmt and Clippy
+  1.93.1, and the WebKit graphical suite 37/37. The later documentation commits
+  after `072b6081` have not passed hosted CI. Local `rustfmt`/`clippy` are not
+  installed, so those two local gates remain skipped; hosted CI verified them.
 - **Artifact/provenance readiness: CONDITIONAL.** The local `0.1.0-5` candidate
   is unsigned and was built on Ubuntu 26.04. The provenance format document now
   matches the record; the verifier passes and hashes are unchanged. A Noble
@@ -699,19 +704,24 @@ published release exists.
 
 ## In progress
 
-Nothing is mid-change in the runtime or tooling. `feat/phase-1-foundation` is
-at `072b6081d9a1203f7e7ce143cde3f6873bf70bdd`, pushed to the remote, and PR #1
-points at that commit. The M11.4F.14A documentation synchronization is
-complete. The changes passed read-only review and were committed locally in
-`370ec5d3c08d36f56fb1301c53b3e4057e947293`; this commit was not pushed. The
-26 local research reports under `nexus/research/phase-2b.4/` remain untracked
-and unchanged.
+Nothing is mid-change in the runtime or tooling. The local
+`feat/phase-1-foundation` branch is ahead of the remote branch by the
+documentation commits after `072b6081`. The M11.4F.14A synchronization commit
+is `370ec5d3c08d36f56fb1301c53b3e4057e947293`; its status correction commit is
+`b563c4447d90a82c92331eb01d0777bb219c02d5`. The current local commit clarifies
+the branch status. The remote PR head before the pending push remains
+`072b6081d9a1203f7e7ce143cde3f6873bf70bdd`, and that commit is the last hosted
+CI-verified baseline. The documentation commits have not been pushed to the
+remote branch; run `49649990734` tested `072b6081`, not those later commits.
+The 26 local research reports under `nexus/research/phase-2b.4/` remain
+untracked and unchanged.
 
 ## Next steps
 
-1. Independent review of PR #1 at `072b6081` remains required. The
-   single-maintainer exception decision is PENDING. Do not merge without
-   explicit authorization.
+1. Independent review of PR #1 remains required. The single-maintainer
+   exception decision is PENDING. Do not merge without explicit authorization.
+   The last hosted CI-verified baseline is `072b6081`; the later documentation
+   commits have not passed hosted CI.
 2. Keep the local `v0.1.0-5` tag unpushed; it is not tested by run
    `49649990734` and is not a published release.
 3. Build the next release-mode candidate on Ubuntu 24.04 (Noble) from a clean
@@ -727,8 +737,9 @@ and unchanged.
 
 ## Blockers
 
-- **Technical:** current commits `072b6081` passed hosted CI; local `rustfmt`
-  and `clippy` are not installed, so only hosted CI has verified those gates.
+- **Technical:** the last hosted CI-verified baseline is `072b6081`; the later
+  documentation commits have not passed hosted CI. Local `rustfmt` and `clippy`
+  are not installed, so only hosted CI has verified those gates.
 - **Artifact/provenance:** no signed release-mode artifact exists. `0.1.0-5` is
   a local unsigned candidate built on Ubuntu 26.04.
 - **Platform compatibility:** GNOME Shell integration and native Wayland are
