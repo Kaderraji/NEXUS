@@ -396,11 +396,8 @@ fn a_competing_writer_validates_against_the_latest_committed_state() {
         .unwrap();
 
     let gate = Arc::new(Barrier::new(2));
-    let (result_tx, result_rx) = mpsc::channel::<(
-        Result<Vec<AppState>, NexusError>,
-        usize,
-        AppState,
-    )>();
+    let (result_tx, result_rx) =
+        mpsc::channel::<(Result<Vec<AppState>, NexusError>, usize, AppState)>();
     let worker = {
         let gate = Arc::clone(&gate);
         let root = root.clone();

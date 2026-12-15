@@ -277,7 +277,11 @@ pub fn inspect(
         Ok(processes) => processes,
         Err(_) => {
             // The host could not be listed: absence is not established.
-            return Inspection::uncertain(Uncertainty::EvidenceUnavailable, LockState::Unreadable, sample);
+            return Inspection::uncertain(
+                Uncertainty::EvidenceUnavailable,
+                LockState::Unreadable,
+                sample,
+            );
         }
     };
 
@@ -378,9 +382,11 @@ pub fn inspect(
         return Inspection::uncertain(reason, lock, retained);
     }
     match lock {
-        LockState::UnverifiedOwner { pid } => {
-            Inspection::uncertain(Uncertainty::SingletonOwnerUnverified { pid }, lock, retained)
-        }
+        LockState::UnverifiedOwner { pid } => Inspection::uncertain(
+            Uncertainty::SingletonOwnerUnverified { pid },
+            lock,
+            retained,
+        ),
         LockState::Malformed | LockState::Unreadable => {
             Inspection::uncertain(Uncertainty::EvidenceUnavailable, lock, retained)
         }
@@ -390,9 +396,7 @@ pub fn inspect(
         // unexpected termination. Reporting it as plain absence would record a
         // clean `Unloaded` for a crash that happened while NEXUS was offline.
         LockState::DeadOwner { .. } | LockState::ReusedOwner { .. } => Inspection {
-            presence: Presence::Gone {
-                clean: Some(false),
-            },
+            presence: Presence::Gone { clean: Some(false) },
             identity: None,
             windows: Vec::new(),
             lock,
@@ -590,7 +594,11 @@ mod tests {
         WindowEvidence::Complete(Vec::new())
     }
 
-    fn inspect_fake(fake: &Fake, sample: Option<OwnerSample>, windows: &WindowEvidence) -> Inspection {
+    fn inspect_fake(
+        fake: &Fake,
+        sample: Option<OwnerSample>,
+        windows: &WindowEvidence,
+    ) -> Inspection {
         inspect(
             fake,
             Path::new(DIR),
@@ -618,15 +626,20 @@ mod tests {
 
     #[test]
     fn fixture_2_verified_owner_is_adopted_never_launched() {
-        let fake = Fake::new(vec![chrome(500, 9000)])
-            .with_lock(LockRead::Owner(Some(500)));
+        let fake = Fake::new(vec![chrome(500, 9000)]).with_lock(LockRead::Owner(Some(500)));
         let inspection = inspect_fake(&fake, None, &complete(vec![window(500, 7)]));
         assert_eq!(inspection.presence, Presence::LiveWindow { windows: 1 });
         assert_eq!(inspection.lock, LockState::VerifiedOwner { pid: 500 });
         assert_eq!(inspection.identity.map(|identity| identity.pid), Some(500));
         assert!(inspection.adoption_allowed());
         assert!(!inspection.launch_allowed());
-        assert_eq!(inspection.sample, Some(OwnerSample { pid: 500, start_ticks: 9000 }));
+        assert_eq!(
+            inspection.sample,
+            Some(OwnerSample {
+                pid: 500,
+                start_ticks: 9000
+            })
+        );
     }
 
     #[test]
@@ -734,7 +747,12 @@ mod tests {
     fn fixture_6_live_pid_with_a_conflicting_marker_is_foreign_not_stale() {
         // A browser for another profile carries a different marker, so it is
         // not a candidate; a lock naming it is still not verified ownership.
-        let other = browser(500, 9000, "/opt/google/chrome/chrome", "/tmp/other/chromium");
+        let other = browser(
+            500,
+            9000,
+            "/opt/google/chrome/chrome",
+            "/tmp/other/chromium",
+        );
         let fake = Fake::new(vec![other]).with_lock(LockRead::Owner(Some(500)));
         let inspection = inspect_fake(&fake, None, &empty());
         assert_eq!(
@@ -917,8 +935,7 @@ mod tests {
 
     #[test]
     fn a_verified_windowless_owner_is_tracked_never_duplicated() {
-        let fake = Fake::new(vec![chrome(500, 9000)])
-            .with_lock(LockRead::Owner(Some(500)));
+        let fake = Fake::new(vec![chrome(500, 9000)]).with_lock(LockRead::Owner(Some(500)));
         let inspection = inspect_fake(&fake, None, &empty());
         assert_eq!(inspection.presence, Presence::LiveWindowless);
         assert!(inspection.adoption_allowed());

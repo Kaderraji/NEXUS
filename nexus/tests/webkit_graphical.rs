@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -195,6 +195,111 @@ impl HangingServer {
     }
 }
 
+/// A one-shot server that holds one attachment response open until released.
+///
+/// The response headers and first half of the body are sent before `started`
+/// becomes true. The remaining half is sent only after `release`. The test uses
+/// this as a durable "download is in flight" point, so it does not have to
+/// observe the short-lived `.part` file.
+struct HeldDownload {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    started: Arc<AtomicBool>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl HeldDownload {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let flag = Arc::clone(&stop);
+        let started_thread = Arc::clone(&started);
+        let release_thread = Arc::clone(&release);
+        std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let started = Arc::clone(&started_thread);
+                        let release = Arc::clone(&release_thread);
+                        std::thread::spawn(move || {
+                            let _ = respond_held_attachment(stream, 0, &started, &release);
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            stop,
+            started,
+            release,
+        }
+    }
+
+    fn url(&self, index: usize) -> String {
+        format!("http://{}/held/{index}", self.addr)
+    }
+
+    fn is_started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    fn release(&self) {
+        let (lock, ready) = &*self.release;
+        *lock.lock().unwrap() = true;
+        ready.notify_all();
+    }
+}
+
+impl Drop for HeldDownload {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.release();
+    }
+}
+
+fn respond_held_attachment(
+    mut stream: TcpStream,
+    index: usize,
+    started: &AtomicBool,
+    release: &(Mutex<bool>, Condvar),
+) -> std::io::Result<()> {
+    let body = attachment_body(index);
+    let filename = percent_encode(&attachment_filename(index));
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=UTF-8''{filename}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    let bytes = body.as_bytes();
+    stream.write_all(&bytes[..bytes.len() / 2])?;
+    stream.flush()?;
+    started.store(true, Ordering::SeqCst);
+    let (lock, ready) = release;
+    let mut released = lock.lock().unwrap();
+    while !*released {
+        let (guard, timeout) = ready
+            .wait_timeout(released, Duration::from_secs(30))
+            .unwrap();
+        released = guard;
+        if timeout.timed_out() {
+            break;
+        }
+    }
+    drop(released);
+    stream.write_all(&bytes[bytes.len() / 2..])?;
+    stream.flush()
+}
+
 fn respond(mut stream: TcpStream) -> std::io::Result<()> {
     let mut request = [0u8; 4096];
     let read = stream.read(&mut request)?;
@@ -338,7 +443,7 @@ fn respond_attachment(mut stream: TcpStream, mode: &str, index: usize) -> std::i
         // for as long as a cancellation test needs it, whatever the engine
         // does with a small buffered body.
         "stream" => {
-            stream.write_all(&bytes)?;
+            stream.write_all(bytes)?;
             stream.flush()?;
             let chunk = vec![b'x'; STREAM_CHUNK_BYTES];
             for _ in 0..STREAM_CHUNKS {
@@ -955,12 +1060,15 @@ fn process_table() -> Vec<(i32, i32, String)> {
 }
 
 fn descendants(root: i32) -> Vec<i32> {
-    let table = process_table();
+    descendants_in(&process_table(), root)
+}
+
+fn descendants_in(table: &[(i32, i32, String)], root: i32) -> Vec<i32> {
     let mut result = vec![root];
     let mut changed = true;
     while changed {
         changed = false;
-        for (pid, ppid, _) in &table {
+        for (pid, ppid, _) in table {
             if result.contains(ppid) && !result.contains(pid) {
                 result.push(*pid);
                 changed = true;
@@ -972,12 +1080,391 @@ fn descendants(root: i32) -> Vec<i32> {
 
 fn web_process_pids() -> Vec<i32> {
     let mine = std::process::id() as i32;
-    let tree = descendants(mine);
-    process_table()
+    let table = process_table();
+    let tree = descendants_in(&table, mine);
+    table
         .into_iter()
         .filter(|(pid, _, cmdline)| tree.contains(pid) && cmdline.contains("WebKitWebProcess"))
         .map(|(pid, _, _)| pid)
         .collect()
+}
+
+/// Parse field 22 (`starttime`) from `/proc/<pid>/stat`.
+///
+/// The command name is wrapped in parentheses and can contain spaces or
+/// parentheses, so the fields are counted after the last closing parenthesis.
+/// Field 3 follows that parenthesis, which makes `starttime` token index 19.
+fn parse_proc_stat_start_time(stat: &str) -> Option<u64> {
+    let close = stat.rfind(')')?;
+    stat.get(close + 1..)?
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+fn process_start_time(pid: i32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat_start_time(&stat)
+}
+
+/// One process selected for the crash fixture.
+///
+/// `start_time` is Linux's per-process start tick from `/proc/<pid>/stat`.
+/// It changes when a PID is reused, so it binds the signal to the process
+/// observed in the snapshot, not merely to the PID number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WebKitProcessTarget {
+    pid: i32,
+    ppid: i32,
+    cmdline: String,
+    start_time: u64,
+}
+
+fn descendant_depth(table: &[(i32, i32, String)], root: i32, pid: i32) -> Option<usize> {
+    let mut depth = 0;
+    let mut current = pid;
+    while current != root {
+        depth += 1;
+        let (_, ppid, _) = table
+            .iter()
+            .find(|(candidate, _, _)| *candidate == current)?;
+        current = *ppid;
+        if depth > table.len() {
+            return None;
+        }
+    }
+    Some(depth)
+}
+
+/// Capture the one authoritative target snapshot for a crash test.
+///
+/// Only descendants of this test process whose command line identifies a
+/// `WebKitWebProcess` are selected. This function is the only place the
+/// destructive target set is built; signaling never scans for more processes.
+fn web_process_targets() -> Vec<WebKitProcessTarget> {
+    let mine = std::process::id() as i32;
+    let table = process_table();
+    let tree = descendants_in(&table, mine);
+    let mut targets = Vec::new();
+    for (pid, ppid, cmdline) in &table {
+        let pid = *pid;
+        let ppid = *ppid;
+        if !tree.contains(&pid) || !cmdline.contains("WebKitWebProcess") {
+            continue;
+        }
+        let Some(depth) = descendant_depth(&table, mine, pid) else {
+            println!("web process snapshot: skip PID {pid}: process depth is unknown");
+            continue;
+        };
+        match process_start_time(pid) {
+            Some(start_time) => targets.push((
+                depth,
+                WebKitProcessTarget {
+                    pid,
+                    ppid,
+                    cmdline: cmdline.clone(),
+                    start_time,
+                },
+            )),
+            None => println!(
+                "web process snapshot: skip PID {pid}: process gone or start time unreadable"
+            ),
+        }
+    }
+    // Signal the deepest processes first. Killing a bwrap parent reparents its
+    // children, which would make them fail the descendant check below before
+    // they were signaled. Deepest-first keeps every remaining target owned by
+    // this test process when it is validated.
+    targets.sort_by(|(depth_a, target_a), (depth_b, target_b)| {
+        depth_b
+            .cmp(depth_a)
+            .then_with(|| target_a.pid.cmp(&target_b.pid))
+    });
+    targets.into_iter().map(|(_, target)| target).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessIdentity {
+    start_time: u64,
+    cmdline: String,
+    is_descendant: bool,
+}
+
+trait ProcessInspector {
+    fn identity(&self, pid: i32, root: i32) -> Option<ProcessIdentity>;
+}
+
+struct ProcfsInspector;
+
+impl ProcessInspector for ProcfsInspector {
+    fn identity(&self, pid: i32, root: i32) -> Option<ProcessIdentity> {
+        // Read the table before the start time: a replacement process has a
+        // different start time and is rejected by the snapshot comparison.
+        let table = process_table();
+        let (_, _, cmdline) = table.iter().find(|(candidate, _, _)| *candidate == pid)?;
+        let is_descendant = descendants_in(&table, root).contains(&pid);
+        let start_time = process_start_time(pid)?;
+        Some(ProcessIdentity {
+            start_time,
+            cmdline: cmdline.clone(),
+            is_descendant,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TargetRejection {
+    Invalid,
+    Gone,
+    IdentityChanged,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SignalReport {
+    signaled: Vec<i32>,
+    rejected: Vec<(i32, TargetRejection)>,
+    signal_failed: Vec<i32>,
+}
+
+/// Signal only the processes in `targets`, after checking each identity.
+///
+/// A PID that is absent, invalid, no longer a descendant, no longer has a
+/// `WebKitWebProcess` command line, or has a different start time is rejected
+/// with a diagnostic and is never signaled. Newly discovered processes are
+/// never considered, because this function does not scan `/proc`.
+fn signal_web_process_targets<I, F>(
+    targets: &[WebKitProcessTarget],
+    root: i32,
+    inspector: &I,
+    mut signal: F,
+) -> SignalReport
+where
+    I: ProcessInspector,
+    F: FnMut(i32) -> bool,
+{
+    let mut report = SignalReport::default();
+    for target in targets {
+        if target.pid <= 0 || target.start_time == 0 {
+            println!(
+                "refusing invalid web process target: pid={} start_time={}",
+                target.pid, target.start_time
+            );
+            report.rejected.push((target.pid, TargetRejection::Invalid));
+            continue;
+        }
+        let Some(identity) = inspector.identity(target.pid, root) else {
+            println!(
+                "skip web process PID {}: process is already gone",
+                target.pid
+            );
+            report.rejected.push((target.pid, TargetRejection::Gone));
+            continue;
+        };
+        if identity.start_time != target.start_time
+            || !identity.is_descendant
+            || !identity.cmdline.contains("WebKitWebProcess")
+        {
+            println!(
+                "refusing web process PID {}: identity changed \
+                 (expected start_time {}, descendant true, WebKitWebProcess command line; \
+                 observed start_time {}, descendant {}, command line {:?}); not signaling",
+                target.pid,
+                target.start_time,
+                identity.start_time,
+                identity.is_descendant,
+                identity.cmdline
+            );
+            report
+                .rejected
+                .push((target.pid, TargetRejection::IdentityChanged));
+            continue;
+        }
+        if signal(target.pid) {
+            println!(
+                "signaled web process PID {} (start_time {})",
+                target.pid, target.start_time
+            );
+            report.signaled.push(target.pid);
+        } else {
+            println!(
+                "failed to signal web process PID {}; not retrying",
+                target.pid
+            );
+            report.signal_failed.push(target.pid);
+        }
+    }
+    report
+}
+
+fn signal_pid(pid: i32) -> bool {
+    Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn kill_web_process_targets(targets: &[WebKitProcessTarget]) -> SignalReport {
+    let root = std::process::id() as i32;
+    signal_web_process_targets(targets, root, &ProcfsInspector, signal_pid)
+}
+
+/// Internal regression checks for the crash fixture's process targeting.
+///
+/// This is marked internal in `TESTS`, so the normal 37-test suite does not
+/// count it. Run it directly with `--exact` to exercise the targeting rules.
+fn process_targeting_regression_checks() {
+    struct FakeInspector(Vec<(i32, ProcessIdentity)>);
+    impl ProcessInspector for FakeInspector {
+        fn identity(&self, pid: i32, _root: i32) -> Option<ProcessIdentity> {
+            self.0
+                .iter()
+                .find(|(candidate, _)| *candidate == pid)
+                .map(|(_, identity)| identity.clone())
+        }
+    }
+
+    fn target(pid: i32, start_time: u64) -> WebKitProcessTarget {
+        WebKitProcessTarget {
+            pid,
+            ppid: 1,
+            cmdline: "/usr/libexec/webkitgtk-6.0/WebKitWebProcess ".into(),
+            start_time,
+        }
+    }
+
+    fn identity(start_time: u64, cmdline: &str, is_descendant: bool) -> ProcessIdentity {
+        ProcessIdentity {
+            start_time,
+            cmdline: cmdline.into(),
+            is_descendant,
+        }
+    }
+
+    let web = "/usr/libexec/webkitgtk-6.0/WebKitWebProcess ";
+
+    // One stable target is signaled; a process visible to the inspector but
+    // absent from the authoritative snapshot is never signaled.
+    let fake = FakeInspector(vec![
+        (100, identity(111, web, true)),
+        (200, identity(222, web, true)),
+    ]);
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(&[target(100, 111)], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert_eq!(report.signaled, vec![100]);
+    assert_eq!(signaled, vec![100]);
+    assert!(report.rejected.is_empty());
+
+    // A PID that disappears before the signal is skipped safely.
+    let fake = FakeInspector(Vec::new());
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(&[target(100, 111)], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert!(signaled.is_empty());
+    assert!(report.signaled.is_empty());
+    assert_eq!(report.rejected, vec![(100, TargetRejection::Gone)]);
+
+    // The same PID with a different start time is a replacement: reject it.
+    let fake = FakeInspector(vec![(100, identity(999, web, true))]);
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(&[target(100, 111)], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert!(signaled.is_empty());
+    assert!(report.signaled.is_empty());
+    assert_eq!(
+        report.rejected,
+        vec![(100, TargetRejection::IdentityChanged)]
+    );
+
+    // Ownership and command-line identity are checked again immediately
+    // before the signal.
+    let fake = FakeInspector(vec![
+        (101, identity(333, web, false)),
+        (102, identity(444, "/bin/bash ", true)),
+    ]);
+    let mut signaled = Vec::new();
+    let report =
+        signal_web_process_targets(&[target(101, 333), target(102, 444)], 42, &fake, |pid| {
+            signaled.push(pid);
+            true
+        });
+    assert!(signaled.is_empty());
+    assert_eq!(
+        report.rejected,
+        vec![
+            (101, TargetRejection::IdentityChanged),
+            (102, TargetRejection::IdentityChanged)
+        ]
+    );
+
+    // The whole stable set is still signaled.
+    let fake = FakeInspector(vec![
+        (100, identity(111, web, true)),
+        (101, identity(333, web, true)),
+    ]);
+    let mut signaled = Vec::new();
+    let report =
+        signal_web_process_targets(&[target(100, 111), target(101, 333)], 42, &fake, |pid| {
+            signaled.push(pid);
+            true
+        });
+    assert_eq!(report.signaled, vec![100, 101]);
+    assert_eq!(signaled, vec![100, 101]);
+    assert!(report.rejected.is_empty());
+
+    // Empty and invalid target sets never signal anything.
+    let fake = FakeInspector(Vec::new());
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(&[], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert_eq!(report, SignalReport::default());
+    assert!(signaled.is_empty());
+
+    let report = signal_web_process_targets(&[target(0, 123), target(55, 0)], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert!(signaled.is_empty());
+    assert!(report.signaled.is_empty());
+    assert_eq!(
+        report.rejected,
+        vec![
+            (0, TargetRejection::Invalid),
+            (55, TargetRejection::Invalid)
+        ]
+    );
+
+    // Descendant depth drives the deepest-first order. A missing parent in the
+    // table is reported as unknown rather than a guessed depth.
+    let tree = vec![
+        (1, 0, String::new()),
+        (10, 1, String::new()),
+        (11, 10, String::new()),
+    ];
+    assert_eq!(descendant_depth(&tree, 1, 10), Some(1));
+    assert_eq!(descendant_depth(&tree, 1, 11), Some(2));
+    assert_eq!(descendant_depth(&tree, 1, 99), None);
+
+    // The `/proc/<pid>/stat` parser handles a command name with spaces and
+    // reads field 22 (`starttime`) exactly.
+    assert_eq!(
+        parse_proc_stat_start_time(
+            "123 (WebKit WebPro) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 999"
+        ),
+        Some(987654)
+    );
+    assert_eq!(parse_proc_stat_start_time("not a stat line"), None);
+    assert_eq!(parse_proc_stat_start_time("123 (short) S"), None);
 }
 
 fn pss_kib(pid: i32) -> u64 {
@@ -1000,11 +1487,17 @@ fn pss_tree_kib() -> u64 {
 }
 
 fn kill_web_processes() -> usize {
-    let pids = web_process_pids();
-    for pid in &pids {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
-    }
-    pids.len()
+    let targets = web_process_targets();
+    let report = kill_web_process_targets(&targets);
+    println!(
+        "killed web processes: snapshot={} signaled={} rejected={} failed={} pids={:?}",
+        targets.len(),
+        report.signaled.len(),
+        report.rejected.len(),
+        report.signal_failed.len(),
+        report.signaled
+    );
+    report.signaled.len()
 }
 
 // ---------------------------------------------------------------------------
@@ -1136,11 +1629,7 @@ fn reopening_a_stale_active_row_records_the_end_and_reuses_the_profile() {
         .borrow()
         .current_token(app.id)
         .expect("the reopened runtime has a token");
-    assert!(home
-        .context
-        .webkit_coordinator
-        .borrow()
-        .is_current(&first));
+    assert!(home.context.webkit_coordinator.borrow().is_current(&first));
 
     window.close();
     assert!(pump_until(Duration::from_secs(10), || home.state(app.id)
@@ -1222,11 +1711,7 @@ fn closing_the_window_during_recovery_records_error_and_retires_the_token() {
         .borrow()
         .current_token(app.id)
         .expect("the recovery has a token");
-    assert!(home
-        .context
-        .webkit_coordinator
-        .borrow()
-        .is_current(&token));
+    assert!(home.context.webkit_coordinator.borrow().is_current(&token));
 
     window.close();
     assert!(
@@ -1375,7 +1860,10 @@ fn a_main_frame_failure_on_a_live_runtime_keeps_the_view_and_recovers() {
         "a navigation failure must not create a second WebView"
     );
     assert_eq!(
-        home.context.webkit_coordinator.borrow().current_token(app.id),
+        home.context
+            .webkit_coordinator
+            .borrow()
+            .current_token(app.id),
         Some(token),
         "the live runtime and its generation are unchanged"
     );
@@ -1408,13 +1896,18 @@ fn a_main_frame_failure_on_a_live_runtime_keeps_the_view_and_recovers() {
         "recovery must reuse the one runtime"
     );
     assert_eq!(
-        home.context.webkit_coordinator.borrow().current_token(app.id),
+        home.context
+            .webkit_coordinator
+            .borrow()
+            .current_token(app.id),
         Some(token),
         "recovery is a navigation, not a rebuilt generation"
     );
     let history = history_states(&home, app.id);
     assert!(
-        !history.iter().any(|state| state == "crashed" || state == "error"),
+        !history
+            .iter()
+            .any(|state| state == "crashed" || state == "error"),
         "a load failure must not be recorded as an ended runtime: {history:?}"
     );
 
@@ -1490,14 +1983,31 @@ fn a_crashed_web_process_is_detected_and_recovered_without_losing_the_profile() 
         .borrow()
         .current_token(app.id)
         .expect("the live runtime has a token");
-    let before = web_process_pids();
+    let targets = web_process_targets();
     assert!(
-        !before.is_empty(),
+        !targets.is_empty(),
         "no WebKitWebProcess found under the test process"
     );
+    for target in &targets {
+        println!(
+            "web process target: pid={} ppid={} start_time={} cmdline={:?}",
+            target.pid, target.ppid, target.start_time, target.cmdline
+        );
+    }
 
-    let killed = kill_web_processes();
-    println!("killed web processes: {before:?} ({killed})");
+    let report = kill_web_process_targets(&targets);
+    println!(
+        "killed web processes: snapshot={} signaled={} rejected={} failed={} pids={:?}",
+        targets.len(),
+        report.signaled.len(),
+        report.rejected.len(),
+        report.signal_failed.len(),
+        report.signaled
+    );
+    assert!(
+        !report.signaled.is_empty(),
+        "no WebKitWebProcess was signaled: {report:?}"
+    );
     assert!(
         pump_until(Duration::from_secs(40), || home.state(app.id)
             == AppState::Crashed),
@@ -1996,6 +2506,18 @@ fn saved_files(events: &Events) -> Vec<String> {
         .collect()
 }
 
+fn saved_directories(events: &Events) -> Vec<String> {
+    events
+        .seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            WebEvent::DownloadSaved { directory, .. } => Some(directory.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn download_failures(events: &Events) -> Vec<String> {
     events
         .seen
@@ -2222,7 +2744,10 @@ fn d_a_failed_transfer_removes_its_partial_file() {
         failure.contains("incomplete"),
         "a truncated body was not reported as incomplete: {failure}"
     );
-    assert!(saved_files(&events).is_empty(), "a broken transfer was saved");
+    assert!(
+        saved_files(&events).is_empty(),
+        "a broken transfer was saved"
+    );
     // The failure is reported before cleanup finishes; wait for the result
     // instead of checking the directory immediately.
     assert!(
@@ -2405,9 +2930,7 @@ fn e_cancellation_racing_with_completion_never_publishes_a_partial_file() {
             .load(&server.url(&format!("/attachment/{attempt}")))
             .unwrap();
         if attempt % 2 == 0 {
-            let _ = pump_until(Duration::from_secs(10), || {
-                !saved_files(&events).is_empty()
-            });
+            let _ = pump_until(Duration::from_secs(10), || !saved_files(&events).is_empty());
         }
         drop(runtime);
 
@@ -2470,7 +2993,10 @@ fn e_repeated_cancellation_is_safe() {
         saved_files(&events).is_empty(),
         "a cancelled download was reported as saved"
     );
-    println!("DOWNLOAD repeated cancel cleaned dir={:?}", file_names(&directory));
+    println!(
+        "DOWNLOAD repeated cancel cleaned dir={:?}",
+        file_names(&directory)
+    );
     fs::remove_dir_all(&home.dir).ok();
 }
 
@@ -2505,8 +3031,7 @@ fn i_a_successful_direct_download_does_not_create_an_error_state() {
 
     assert!(
         pump_until(Duration::from_secs(30), || {
-            file_names(&directory) == vec!["report.txt".to_string()]
-                && !any_part_file(&directory)
+            file_names(&directory) == vec!["report.txt".to_string()] && !any_part_file(&directory)
         }),
         "the direct download did not finish; state={:?} files={:?}",
         home.state(app.id),
@@ -2522,7 +3047,8 @@ fn i_a_successful_direct_download_does_not_create_an_error_state() {
 
     let details = history_details(&home, app.id);
     assert_eq!(
-        details.last().unwrap().0, "active",
+        details.last().unwrap().0,
+        "active",
         "a saved download did not complete the launch: {details:?}"
     );
     assert!(
@@ -2667,7 +3193,10 @@ fn i_ordinary_page_navigation_keeps_the_existing_lifecycle() {
     assert!(pump_until(Duration::from_secs(20), || home.state(app.id)
         == AppState::Active));
     assert!(pump_until(Duration::from_secs(20), || {
-        view.uri().map(|uri| uri.starts_with("http")).unwrap_or(false) && !view.is_loading()
+        view.uri()
+            .map(|uri| uri.starts_with("http"))
+            .unwrap_or(false)
+            && !view.is_loading()
     }));
     let details = history_details(&home, app.id);
     assert_eq!(details.last().unwrap().0, "active");
@@ -2782,7 +3311,10 @@ fn i_a_completion_racing_a_cancellation_is_deterministic() {
                 "attempt {attempt}: a published download recorded an error: {details:?}"
             );
         }
-        println!("OUTCOME race attempt={attempt} names={names:?} state={:?}", home.state(app.id));
+        println!(
+            "OUTCOME race attempt={attempt} names={names:?} state={:?}",
+            home.state(app.id)
+        );
         fs::remove_dir_all(&home.dir).ok();
     }
 }
@@ -2899,32 +3431,83 @@ fn g_applications_download_into_separate_directories() {
         && events_b.loaded()));
 
     runtime_a.load(&server.url("/attachment/0")).unwrap();
-    assert!(pump_until(Duration::from_secs(20), || !saved_files(
-        &events_a
-    )
-    .is_empty()));
+    assert!(
+        pump_until(Duration::from_secs(20), || !saved_files(&events_a)
+            .is_empty()
+            || !download_failures(&events_a).is_empty()),
+        "application A's download did not finish; failures={:?}",
+        download_failures(&events_a)
+    );
+    assert_eq!(
+        download_failures(&events_a),
+        Vec::<String>::new(),
+        "application A's download failed"
+    );
+    assert_eq!(saved_files(&events_a), vec!["report.txt".to_string()]);
 
-    // B starts a slow download; closing A must not cancel it.
-    runtime_b.load(&server.url("/slow/0")).unwrap();
-    let directory_b = app_download_dir(&home, &second);
-    assert!(pump_until(Duration::from_secs(20), || any_part_file(
-        &directory_b
-    )));
+    // B starts a slow download; closing A must not cancel it. The server holds
+    // the response open until the test has a durable "request started" signal,
+    // so no transient `.part` file has to be observed. Closing A happens while
+    // B's response is still open; the durable DownloadSaved event then proves
+    // the download completed after A went away.
+    let held = HeldDownload::start();
+    runtime_b.load(&held.url(0)).unwrap();
+    assert!(
+        pump_until(Duration::from_secs(20), || held.is_started()),
+        "application B's download request did not start; failures={:?}",
+        download_failures(&events_b)
+    );
+    assert!(
+        saved_files(&events_b).is_empty(),
+        "application B finished before the held response was released"
+    );
     drop(runtime_a);
+    held.release();
 
     assert!(
         pump_until(Duration::from_secs(30), || !saved_files(&events_b)
-            .is_empty()),
-        "closing one application cancelled another application's download"
+            .is_empty()
+            || !download_failures(&events_b).is_empty()),
+        "closing one application cancelled another application's download; failures={:?}",
+        download_failures(&events_b)
     );
+    assert_eq!(
+        download_failures(&events_b),
+        Vec::<String>::new(),
+        "application B's download failed"
+    );
+    assert_eq!(saved_files(&events_b), vec!["report.txt".to_string()]);
     let directory_a = app_download_dir(&home, &first);
+    let directory_b = app_download_dir(&home, &second);
     assert_ne!(directory_a, directory_b);
     assert!(directory_a.ends_with(first.id.to_string()));
     assert!(directory_b.ends_with(second.id.to_string()));
+    assert_eq!(
+        saved_directories(&events_a),
+        vec![directory_a.display().to_string()],
+        "application A's download was misattributed"
+    );
+    assert_eq!(
+        saved_directories(&events_b),
+        vec![directory_b.display().to_string()],
+        "application B's download was misattributed"
+    );
     for directory in [&directory_a, &directory_b] {
         assert_eq!(
             fs::read(directory.join("report.txt")).unwrap(),
             attachment_body(0).as_bytes()
+        );
+        assert!(
+            !any_part_file(directory),
+            "a temporary download artifact remains in {}: {:?}",
+            directory.display(),
+            file_names(directory)
+        );
+        assert_eq!(
+            file_names(directory),
+            vec!["report.txt".to_string()],
+            "unexpected files remain in {}",
+            directory.display()
         );
     }
     println!(
@@ -3000,7 +3583,10 @@ fn h_a_displayable_response_still_loads_and_downloads_nothing() {
             >= 2
     }));
 
-    assert!(saved_files(&events).is_empty(), "a text response was downloaded");
+    assert!(
+        saved_files(&events).is_empty(),
+        "a text response was downloaded"
+    );
     assert!(!any_part_file(&directory));
     assert!(
         file_names(&directory).is_empty(),
@@ -3123,7 +3709,7 @@ fn download_started_fires_and_the_destination_is_accepted() {
     fs::remove_dir_all(&dir).ok();
 }
 
-const TESTS: [(&str, fn(), bool); 39] = [
+const TESTS: [(&str, fn(), bool); 40] = [
     (
         "child_writes_persistent_state",
         child_writes_persistent_state,
@@ -3132,6 +3718,11 @@ const TESTS: [(&str, fn(), bool); 39] = [
     (
         "child_reads_persistent_state",
         child_reads_persistent_state,
+        true,
+    ),
+    (
+        "process_targeting_regression_checks",
+        process_targeting_regression_checks,
         true,
     ),
     (

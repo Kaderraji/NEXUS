@@ -1,0 +1,1032 @@
+#!/usr/bin/env python3
+"""nexus-provenance - write, finalize and verify a NEXUS build provenance record.
+
+Release engineering helper. It is not part of the NEXUS runtime. It needs only
+the Python standard library, plus `dpkg-deb` (Debian payload inspection) and
+`git` (release-source checks, only with --require-release).
+
+Format (format version 1) is documented in
+`nexus/research/phase-2b.4/M11_2_BUILD_PROVENANCE_FORMAT.md`. It is a flat,
+ordered list of `key: value` lines. Keys are fixed; the writer refuses a missing,
+duplicate or unknown key, and so does the verifier.
+
+Commands
+--------
+  write     Compute the artifact sizes and hashes, then write `provenance.txt`
+            from a facts file (`key: value` lines) and refuse to overwrite.
+            The facts file must supply every recorded field except
+            `binary-size`, `binary-sha256`, `package-size` and `package-sha256`;
+            those are always computed from the files. The record is written
+            with `status: incomplete`.
+  finalize  Verify everything except `status`, then rewrite `provenance.txt`
+            with `status: complete`, rebuild `SHA256SUMS` and verify the whole
+            directory again. This is the only command that writes
+            `status: complete`.
+  verify    Verify a release directory: the SHA256SUMS manifest, every artifact
+            hash, the binary/package sizes and hashes stated in `provenance.txt`,
+            the format version, the required fields, the source commit format,
+            the package metadata, the packaged executable and the executable
+            architecture. Fails closed.
+
+Release qualification
+---------------------
+  --require-release adds the release conditions: `source-clean: yes`,
+  `release-candidate: yes`, an annotated source tag that peels to the recorded
+  commit, that commit equal to the checked-out HEAD, and a clean index and
+  worktree in --repo. Without the flag a test-mode record verifies, but it is
+  still marked `release-candidate: no` in its own text.
+
+Exit status
+-----------
+  0  success or verification passed
+  1  verification failed
+  2  usage or configuration error
+
+The verifier trusts no value in `provenance.txt`. Every field it can recompute
+from the bytes on disk is recomputed; the rest is checked for form and, for the
+package and the executable, cross-checked against each other and against the
+Debian control metadata. A checksum manifest proves integrity only. It proves
+publish authenticity only when the reader compares it against a trusted copy.
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+FORMAT_NAME = "nexus-build-provenance"
+FORMAT_VERSION = "1"
+
+PROVENANCE_BASENAME = "provenance.txt"
+MANIFEST_BASENAME = "SHA256SUMS"
+
+# Recorded fields, in emission order. The two artifact triplets (size/hash) are
+# computed, never taken from the facts file.
+COMPUTED_FIELDS = (
+    "binary-size",
+    "binary-sha256",
+    "package-size",
+    "package-sha256",
+)
+
+FIELDS = (
+    "format-version",
+    "provenance-format",
+    "project",
+    "package",
+    "version",
+    "architecture",
+    "source-commit",
+    "source-tree",
+    "source-tag",
+    "source-clean",
+    "source-untracked",
+    "release-candidate",
+    "cargo-toml-sha256",
+    "cargo-lock-sha256",
+    "rustc-version",
+    "cargo-version",
+    "rustc-commit-hash",
+    "toolchain-channel",
+    "target-triple",
+    "build-profile",
+    "build-features",
+    "build-command",
+    "source-date-epoch",
+    "source-date-epoch-source",
+    "remap-path-prefix",
+    "c-compiler-flags",
+    "os-name",
+    "os-version",
+    "kernel",
+    "host-architecture",
+    "c-compiler",
+    "linker",
+    "pkg-config-gtk4",
+    "pkg-config-libadwaita-1",
+    "pkg-config-glib-2.0",
+    "pkg-config-webkitgtk-6.0",
+    "pkg-config-sqlite3",
+    "dpkg-deb-version",
+    "binary-file",
+    "binary-size",
+    "binary-sha256",
+    "package-file",
+    "package-size",
+    "package-sha256",
+    "build-start-utc",
+    "build-end-utc",
+    "status",
+)
+
+FACT_FIELDS = tuple(f for f in FIELDS if f not in COMPUTED_FIELDS)
+
+# Deliberately narrow: one path component, no separators, no control bytes.
+FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}$")
+HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
+LINE_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9.-]*): (.+)$")
+MANIFEST_LINE_RE = re.compile(r"^([0-9a-f]{64})  ([^ ].*)$")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+# Debian policy: an upstream version starts with a digit and uses only
+# [0-9A-Za-z.+~]; an optional revision may add [0-9A-Za-z.+~]; an optional epoch
+# is digits followed by ':'. Hyphens only appear before the revision.
+DEB_VERSION_RE = re.compile(r"^(?:\d+:)?\d[A-Za-z0-9.+~]*(?:-[A-Za-z0-9.+~]+)?$")
+
+# Debian architecture to ELF e_machine. Only the targets this project builds.
+ELF_MACHINE = {
+    "amd64": 62,   # EM_X86_64
+    "arm64": 183,  # EM_AARCH64
+    "armhf": 40,   # EM_ARM
+    "i386": 3,     # EM_386
+}
+
+PACKAGE_BASENAME = "nexus-desktop"
+PAYLOAD_PATH = "usr/bin/nexus"
+TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/+~-]{0,199}$")
+
+CHUNK = 128 * 1024
+EXIT_FAIL = 1
+EXIT_ERROR = 2
+
+
+class Failure(Exception):
+    """A verification failure (exit 1)."""
+
+
+class UsageError(Exception):
+    """A usage or configuration error (exit 2)."""
+
+
+def info(message):
+    sys.stdout.write("%s\n" % message)
+
+
+def err(message):
+    sys.stderr.write("error: %s\n" % message)
+
+
+def check_name(name, label):
+    if not isinstance(name, str) or not name:
+        raise UsageError("%s is empty" % label)
+    if name in (".", "..") or "/" in name or "\\" in name or os.sep in name:
+        raise UsageError("%s %r is not a plain file name" % (label, name))
+    if not FILENAME_RE.match(name):
+        raise UsageError(
+            "%s %r is outside the safe character set (%s)"
+            % (label, name, FILENAME_RE.pattern)
+        )
+    if name in (PROVENANCE_BASENAME, MANIFEST_BASENAME):
+        raise UsageError("%s may not be %s" % (label, name))
+    return name
+
+
+def regular_file(path, label, allow_empty=False):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        raise Failure("%s is missing: %s" % (label, path))
+    except OSError as exc:
+        raise Failure("%s cannot be read: %s" % (label, path))
+    if stat.S_ISLNK(st.st_mode):
+        raise Failure("%s is a symlink, which is not allowed: %s" % (label, path))
+    if not stat.S_ISREG(st.st_mode):
+        raise Failure("%s is not a regular file: %s" % (label, path))
+    if st.st_size == 0 and not allow_empty:
+        raise Failure("%s is empty: %s" % (label, path))
+    return st
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb", buffering=0) as handle:
+        while True:
+            chunk = handle.read(CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sha256_stream(handle):
+    digest = hashlib.sha256()
+    while True:
+        chunk = handle.read(CHUNK)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def parse_facts(path):
+    st = regular_file(path, "facts file")
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        raise UsageError("cannot read facts file: %s" % exc.strerror)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise UsageError("facts file is not valid UTF-8")
+
+    facts = {}
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line == "" or line.startswith("#"):
+            continue
+        match = LINE_RE.match(line)
+        if not match:
+            raise UsageError(
+                "facts line %d is not 'key: value': %r" % (number, line)
+            )
+        key, value = match.group(1), match.group(2)
+        if key not in FACT_FIELDS:
+            raise UsageError("facts line %d has unknown key %r" % (number, key))
+        if key in facts:
+            raise UsageError("facts line %d repeats key %r" % (number, key))
+        facts[key] = value.strip()
+    missing = [key for key in FACT_FIELDS if key not in facts]
+    if missing:
+        raise UsageError("facts file is missing: %s" % ", ".join(missing))
+    validate_values(facts)
+    return facts
+
+
+def validate_values(facts):
+    checks = {
+        "format-version": lambda v: v == FORMAT_VERSION,
+        "provenance-format": lambda v: v == FORMAT_NAME,
+        "source-commit": lambda v: bool(COMMIT_RE.match(v)),
+        "source-tree": lambda v: bool(COMMIT_RE.match(v)),
+        "cargo-toml-sha256": lambda v: bool(HASH_RE.match(v)),
+        "cargo-lock-sha256": lambda v: bool(HASH_RE.match(v)),
+        "source-clean": lambda v: v in ("yes", "no"),
+        "release-candidate": lambda v: v in ("yes", "no"),
+        "status": lambda v: v in ("complete", "incomplete"),
+        "source-date-epoch": lambda v: bool(re.match(r"^[1-9][0-9]*$", v)),
+        "binary-file": lambda v: bool(FILENAME_RE.match(v)),
+        "package-file": lambda v: bool(FILENAME_RE.match(v)),
+        "version": lambda v: bool(DEB_VERSION_RE.match(v)),
+        "architecture": lambda v: v in ELF_MACHINE,
+        "project": lambda v: v == "nexus-desktop",
+        "package": lambda v: v == PACKAGE_BASENAME,
+        "source-tag": lambda v: v == "none" or bool(TAG_RE.match(v)),
+    }
+    for key, test in checks.items():
+        if not test(facts[key]):
+            raise UsageError("facts %r has an invalid value: %r" % (key, facts[key]))
+    if facts["binary-file"] == facts["package-file"]:
+        raise UsageError("binary-file and package-file must differ")
+
+
+def expected_names(version, architecture):
+    return (
+        "nexus_%s_%s" % (version, architecture),
+        "%s_%s_%s.deb" % (PACKAGE_BASENAME, version, architecture),
+    )
+
+
+def read_provenance(path):
+    st = regular_file(path, "provenance record")
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        raise Failure("cannot read provenance record: %s" % exc.strerror)
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        raise Failure("provenance record is not ASCII")
+    if "\r" in text:
+        raise Failure("provenance record contains a carriage return")
+
+    record = {}
+    order = []
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line == "":
+            continue
+        match = LINE_RE.match(line)
+        if not match:
+            raise Failure(
+                "provenance line %d is not 'key: value': %r" % (number, line)
+            )
+        key, value = match.group(1), match.group(2)
+        if key not in FIELDS:
+            raise Failure("provenance line %d has unknown key %r" % (number, key))
+        if key in record:
+            raise Failure("provenance line %d repeats key %r" % (number, key))
+        if CONTROL_RE.search(value):
+            raise Failure("provenance line %d has a control character" % number)
+        record[key] = value
+        order.append(key)
+
+    missing = [key for key in FIELDS if key not in record]
+    if missing:
+        raise Failure("provenance record is missing: %s" % ", ".join(missing))
+    if order != list(FIELDS):
+        raise Failure(
+            "provenance record has the wrong field order; expected the format "
+            "version 1 order"
+        )
+    return record
+
+
+def read_manifest(path):
+    st = regular_file(path, "checksum manifest")
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        raise Failure("cannot read checksum manifest: %s" % exc.strerror)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Failure("checksum manifest is not valid UTF-8")
+    if "\x00" in text:
+        raise Failure("checksum manifest contains a NUL byte")
+    if "\r" in text:
+        raise Failure("checksum manifest contains a carriage return")
+
+    entries = []
+    seen = set()
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line == "":
+            continue
+        if line.startswith("\\"):
+            raise Failure(
+                "line %d uses sha256sum escaping, which is not supported" % number
+            )
+        match = MANIFEST_LINE_RE.match(line)
+        if not match:
+            raise Failure(
+                "line %d is not a '<sha256>  <filename>' line: %r"
+                % (number, line)
+            )
+        digest, name = match.group(1), match.group(2)
+        if not HASH_RE.match(digest):
+            raise Failure("line %d has a malformed SHA-256 value" % number)
+        if name in (MANIFEST_BASENAME, PROVENANCE_BASENAME + ".asc"):
+            raise Failure("line %d lists a non-artifact: %r" % (number, name))
+        if "/" in name or "\\" in name or name in (".", ".."):
+            raise Failure(
+                "line %d has an unsafe path (traversal or separator): %r"
+                % (number, name)
+            )
+        if not FILENAME_RE.match(name):
+            raise Failure("line %d has an unsafe artifact name: %r" % (number, name))
+        if name in seen:
+            raise Failure("line %d duplicates the entry for %r" % (number, name))
+        seen.add(name)
+        entries.append((digest, name))
+    if not entries:
+        raise Failure("checksum manifest is empty")
+    return entries
+
+
+def write_manifest(directory, names):
+    lines = []
+    for name in sorted(names):
+        lines.append("%s  %s\n" % (sha256_file(os.path.join(directory, name)), name))
+    path = os.path.join(directory, MANIFEST_BASENAME)
+    write_atomically(path, "".join(lines).encode("ascii"))
+    return path
+
+
+def write_atomically(path, data):
+    directory = os.path.dirname(path) or "."
+    handle, temp = tempfile.mkstemp(prefix=".%s." % os.path.basename(path),
+                                    dir=directory)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp, 0o644)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+# --- package inspection -----------------------------------------------------
+
+
+def run_tool(argv, label):
+    try:
+        proc = subprocess.run(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
+        )
+    except FileNotFoundError:
+        raise Failure("%s is not installed; it is needed for %s" % (argv[0], label))
+    except OSError as exc:
+        raise Failure("%s could not run: %s" % (argv[0], exc.strerror))
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise Failure(
+            "%s failed on %s (exit %d)%s"
+            % (
+                label,
+                os.path.basename(argv[-1]),
+                proc.returncode,
+                ": " + detail[0] if detail else "",
+            )
+        )
+    return proc.stdout
+
+
+def read_control(path):
+    raw = run_tool(
+        ["dpkg-deb", "-f", path, "Package", "Version", "Architecture"],
+        "reading the Debian control metadata",
+    )
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Failure("Debian control metadata is not valid UTF-8")
+    fields = {}
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        if ":" not in line:
+            raise Failure("Debian control metadata is malformed: %r" % line)
+        key, value = line.split(":", 1)
+        fields[key.strip()] = value.strip()
+    for key in ("Package", "Version", "Architecture"):
+        if not fields.get(key):
+            raise Failure("Debian control metadata has no %s field" % key)
+    return fields
+
+
+def normalise_member(name):
+    while name.startswith("./"):
+        name = name[2:]
+    return name
+
+
+def unsafe_member(name):
+    if name.startswith("/"):
+        return True
+    parts = [part for part in name.split("/") if part not in ("", ".")]
+    return ".." in parts
+
+
+def inspect_payload(package_path, record):
+    """Return the hash and size of the packaged executable.
+
+    The data.tar stream is read through `dpkg-deb --fsys-tarfile`, so the
+    compression of the archive does not matter and the package is never
+    installed. Exactly one regular `usr/bin/nexus` entry is allowed.
+    """
+    try:
+        proc = subprocess.Popen(
+            ["dpkg-deb", "--fsys-tarfile", package_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        raise Failure("dpkg-deb is not installed; it is needed to inspect the package")
+    except OSError as exc:
+        raise Failure("dpkg-deb could not run: %s" % exc.strerror)
+
+    found = []
+    try:
+        try:
+            stream = tarfile.open(fileobj=proc.stdout, mode="r|")
+        except tarfile.TarError as exc:
+            raise Failure("package payload is not a readable tar stream: %s" % exc)
+        with stream:
+            for member in stream:
+                raw_name = member.name
+                if CONTROL_RE.search(raw_name):
+                    raise Failure("package payload has a control character in a path")
+                name = normalise_member(raw_name)
+                if unsafe_member(name):
+                    raise Failure("package payload has an unsafe path: %r" % raw_name)
+                if name.endswith("/"):
+                    continue
+                base = name.rsplit("/", 1)[-1]
+                if base == "nexus" and name != PAYLOAD_PATH:
+                    raise Failure(
+                        "package payload has an unexpected executable path: %r"
+                        % raw_name
+                    )
+                if name != PAYLOAD_PATH:
+                    continue
+                if member.issym() or member.islnk():
+                    raise Failure(
+                        "the packaged executable is a %s, not a regular file"
+                        % ("symlink" if member.issym() else "hard link")
+                    )
+                if not member.isfile():
+                    raise Failure("the packaged executable is not a regular file")
+                extracted = stream.extractfile(member)
+                if extracted is None:
+                    raise Failure("the packaged executable cannot be read")
+                with tempfile.TemporaryDirectory(prefix="nexus-payload.") as temp:
+                    target = os.path.join(temp, "nexus")
+                    with open(target, "wb") as sink:
+                        shutil.copyfileobj(extracted, sink, CHUNK)
+                    st = os.lstat(target)
+                    if not stat.S_ISREG(st.st_mode):
+                        raise Failure("the extracted executable is not a regular file")
+                    found.append((sha256_file(target), st.st_size, read_elf(target)))
+    finally:
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        stderr = proc.stderr.read()
+        proc.stderr.close()
+        code = proc.wait()
+    if code != 0:
+        detail = stderr.decode("utf-8", "replace").strip().splitlines()
+        raise Failure(
+            "dpkg-deb could not read the package payload (exit %d)%s"
+            % (code, ": " + detail[0] if detail else "")
+        )
+    if not found:
+        raise Failure(
+            "the package does not contain the expected executable %r" % PAYLOAD_PATH
+        )
+    if len(found) > 1:
+        raise Failure(
+            "the package contains %d entries for %r" % (len(found), PAYLOAD_PATH)
+        )
+    return found[0]
+
+
+def read_elf(path):
+    """Return (machine, bits) from an ELF header, or (None, None)."""
+    try:
+        with open(path, "rb", buffering=0) as handle:
+            header = handle.read(20)
+    except OSError:
+        return None, None
+    if len(header) < 20 or header[:4] != b"\x7fELF":
+        return None, None
+    if header[5] != 1:  # EI_DATA: 1 = little endian
+        return None, None
+    bits = 64 if header[4] == 2 else 32
+    return struct.unpack("<H", header[18:20])[0], bits
+
+
+def check_release_source(record, directory, repo):
+    tag = record["source-tag"]
+    if tag == "none":
+        raise Failure(
+            "release verification needs an annotated source tag; the record "
+            "says 'none'"
+        )
+    if not TAG_RE.match(tag):
+        raise Failure("source-tag is not a usable tag name: %r" % tag)
+    if not repo:
+        repo = discover_repo(directory)
+    ref = "refs/tags/%s" % tag
+    kind = run_tool(["git", "-C", repo, "cat-file", "-t", ref],
+                    "checking the source tag").decode("utf-8", "replace").strip()
+    if kind != "tag":
+        raise Failure(
+            "release verification needs an annotated tag; %r is %r"
+            % (tag, kind or "unknown")
+        )
+    peeled = run_tool(["git", "-C", repo, "rev-parse", "--verify", ref + "^{commit}"],
+                      "resolving the source tag").decode("utf-8", "replace").strip()
+    if peeled != record["source-commit"]:
+        raise Failure(
+            "tag %r peels to %s, but the record names %s"
+            % (tag, peeled, record["source-commit"])
+        )
+    head = run_tool(["git", "-C", repo, "rev-parse", "--verify", "HEAD"],
+                    "reading HEAD").decode("utf-8", "replace").strip()
+    if head != record["source-commit"]:
+        raise Failure(
+            "the record names commit %s, but HEAD is %s"
+            % (record["source-commit"], head)
+        )
+    status = run_tool(
+        ["git", "-C", repo, "status", "--porcelain", "--untracked-files=all"],
+        "reading the worktree state",
+    ).decode("utf-8", "replace")
+    if status.strip():
+        raise Failure("release verification needs a clean worktree and index")
+    info("RELEASE: tag %s -> %s, HEAD matches, worktree clean" % (tag, head))
+
+
+def discover_repo(directory):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", directory, "rev-parse", "--show-toplevel"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except FileNotFoundError:
+        raise Failure("git is not installed; it is needed for release verification")
+    if proc.returncode != 0:
+        raise Failure(
+            "cannot find the Git repository for %s; pass --repo" % directory
+        )
+    return proc.stdout.decode("utf-8", "replace").strip()
+
+
+def verify_directory(directory, manifest_name, allow_incomplete_status=False):
+    manifest_path = os.path.join(directory, manifest_name)
+    provenance_path = os.path.join(directory, PROVENANCE_BASENAME)
+
+    # 1. Provenance record form and format version.
+    record = read_provenance(provenance_path)
+    if record["format-version"] != FORMAT_VERSION:
+        raise Failure(
+            "unsupported provenance format version: %r (supported: %s)"
+            % (record["format-version"], FORMAT_VERSION)
+        )
+    if record["provenance-format"] != FORMAT_NAME:
+        raise Failure(
+            "provenance format name is %r, expected %r"
+            % (record["provenance-format"], FORMAT_NAME)
+        )
+    info("FORMAT: %s version %s" % (FORMAT_NAME, record["format-version"]))
+
+    # 2. Source identity form.
+    if not COMMIT_RE.match(record["source-commit"]):
+        raise Failure(
+            "source-commit is not a full Git object ID: %r"
+            % record["source-commit"]
+        )
+    if not COMMIT_RE.match(record["source-tree"]):
+        raise Failure(
+            "source-tree is not a full Git object ID: %r" % record["source-tree"]
+        )
+    if not allow_incomplete_status and record["status"] != "complete":
+        raise Failure("build status is %r, not 'complete'" % record["status"])
+    if allow_incomplete_status and record["status"] not in ("complete", "incomplete"):
+        raise Failure("build status is not complete/incomplete: %r" % record["status"])
+    if record["release-candidate"] not in ("yes", "no"):
+        raise Failure("release-candidate is not yes/no")
+    info("SOURCE: commit %s" % record["source-commit"])
+
+    # 3. Version, architecture and file-name agreement.
+    version = record["version"]
+    architecture = record["architecture"]
+    if not DEB_VERSION_RE.match(version):
+        raise Failure("version is not a Debian version: %r" % version)
+    if architecture not in ELF_MACHINE:
+        raise Failure("unsupported architecture in the record: %r" % architecture)
+    expected_binary, expected_package = expected_names(version, architecture)
+    if record["binary-file"] != expected_binary:
+        raise Failure(
+            "binary-file is %r but version %s and architecture %s give %r"
+            % (record["binary-file"], version, architecture, expected_binary)
+        )
+    if record["package-file"] != expected_package:
+        raise Failure(
+            "package-file is %r but version %s and architecture %s give %r"
+            % (record["package-file"], version, architecture, expected_package)
+        )
+
+    binary = check_name(record["binary-file"], "binary-file")
+    package = check_name(record["package-file"], "package-file")
+
+    # 4. Manifest syntax and the expected artifact set.
+    entries = read_manifest(manifest_path)
+    listed = {name for _, name in entries}
+    expected = {binary, package, PROVENANCE_BASENAME}
+    missing = sorted(expected - listed)
+    if missing:
+        raise Failure("manifest has no entry for: %s" % ", ".join(missing))
+    extra = sorted(listed - expected)
+    if extra:
+        raise Failure("manifest lists unexpected artifacts: %s" % ", ".join(extra))
+    info("MANIFEST: %d entries, exact expected set" % len(entries))
+
+    # 5. No unexpected file, no symlink, in the release directory.
+    allowed = expected | {MANIFEST_BASENAME, manifest_name}
+    for name in sorted(os.listdir(directory)):
+        path = os.path.join(directory, name)
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            raise Failure("release directory contains a symlink: %r" % name)
+        if not stat.S_ISREG(st.st_mode):
+            raise Failure("release directory contains a non-regular file: %r" % name)
+        if name not in allowed and not name.startswith("."):
+            raise Failure("release directory contains an unexpected file: %r" % name)
+
+    # 6. Hashes.
+    for digest, name in entries:
+        path = os.path.join(directory, name)
+        actual = sha256_file(path)
+        if actual != digest:
+            raise Failure(
+                "checksum mismatch for %r: manifest=%s actual=%s"
+                % (name, digest, actual)
+            )
+
+    # 7. Sizes and hashes stated in the provenance record.
+    binary_path = os.path.join(directory, binary)
+    package_path = os.path.join(directory, package)
+    binary_size = regular_file(binary_path, "release executable").st_size
+    package_size = regular_file(package_path, "Debian package").st_size
+    if record["binary-size"] != str(binary_size):
+        raise Failure(
+            "binary-size mismatch: provenance=%s actual=%d"
+            % (record["binary-size"], binary_size)
+        )
+    if record["package-size"] != str(package_size):
+        raise Failure(
+            "package-size mismatch: provenance=%s actual=%d"
+            % (record["package-size"], package_size)
+        )
+    binary_hash = sha256_file(binary_path)
+    package_hash = sha256_file(package_path)
+    if record["binary-sha256"] != binary_hash:
+        raise Failure(
+            "binary-sha256 mismatch: provenance=%s actual=%s"
+            % (record["binary-sha256"], binary_hash)
+        )
+    if record["package-sha256"] != package_hash:
+        raise Failure(
+            "package-sha256 mismatch: provenance=%s actual=%s"
+            % (record["package-sha256"], package_hash)
+        )
+
+    # 8. Non-artifact form checks that a tampered record could otherwise pass.
+    if not re.match(r"^[1-9][0-9]*$", record["source-date-epoch"]):
+        raise Failure("source-date-epoch is not a decimal second count")
+    for key in ("cargo-toml-sha256", "cargo-lock-sha256"):
+        if not HASH_RE.match(record[key]):
+            raise Failure("%s is not a SHA-256 value" % key)
+    if not record["build-command"].strip():
+        raise Failure("build-command is empty")
+
+    # 9. Executable architecture.
+    machine, bits = read_elf(binary_path)
+    if machine is None:
+        raise Failure("the release executable is not a little-endian ELF file")
+    if machine != ELF_MACHINE[architecture]:
+        raise Failure(
+            "the release executable is ELF machine %d, not %s (%d)"
+            % (machine, architecture, ELF_MACHINE[architecture])
+        )
+    info("EXECUTABLE: ELF %d-bit, machine %d matches %s" % (bits, machine, architecture))
+
+    # 10. Package metadata and packaged executable.
+    control = read_control(package_path)
+    if control["Package"] != record["package"]:
+        raise Failure(
+            "the package control names %r, the record names %r"
+            % (control["Package"], record["package"])
+        )
+    if control["Version"] != version:
+        raise Failure(
+            "the package control version is %r, the record says %r"
+            % (control["Version"], version)
+        )
+    if control["Architecture"] != architecture:
+        raise Failure(
+            "the package control architecture is %r, the record says %r"
+            % (control["Architecture"], architecture)
+        )
+    payload_hash, payload_size, payload_elf = inspect_payload(package_path, record)
+    if payload_hash != binary_hash:
+        raise Failure(
+            "the packaged executable hash is %s, the release executable is %s"
+            % (payload_hash, binary_hash)
+        )
+    if payload_size != binary_size:
+        raise Failure(
+            "the packaged executable is %d bytes, the release executable is %d"
+            % (payload_size, binary_size)
+        )
+    if payload_elf[0] != ELF_MACHINE[architecture]:
+        raise Failure(
+            "the packaged executable is ELF machine %r, not %s"
+            % (payload_elf[0], architecture)
+        )
+    info(
+        "PACKAGED: %s  %s  %d bytes  control %s %s %s"
+        % (
+            PAYLOAD_PATH,
+            payload_hash,
+            payload_size,
+            control["Package"],
+            control["Version"],
+            control["Architecture"],
+        )
+    )
+
+    info("CHECKSUMS: VALID (%d artifacts)" % len(entries))
+    info("BINARY: %s  %s  %d bytes" % (binary, binary_hash, binary_size))
+    info("PACKAGE: %s  %s  %d bytes" % (package, package_hash, package_size))
+    return record
+
+
+def require_release_record(record):
+    if record["source-clean"] != "yes":
+        raise Failure(
+            "release verification needs source-clean: yes, the record says %r"
+            % record["source-clean"]
+        )
+    if record["release-candidate"] != "yes":
+        raise Failure(
+            "release verification needs release-candidate: yes, the record says %r"
+            % record["release-candidate"]
+        )
+
+
+def cmd_write(args):
+    directory = os.path.abspath(args.directory)
+    if not os.path.isdir(directory):
+        raise UsageError("artifact directory does not exist: %s" % directory)
+    facts = parse_facts(args.facts)
+
+    binary = check_name(facts["binary-file"], "binary-file")
+    package = check_name(facts["package-file"], "package-file")
+    expected_binary, expected_package = expected_names(
+        facts["version"], facts["architecture"]
+    )
+    if binary != expected_binary or package != expected_package:
+        raise UsageError(
+            "facts name %r and %r, but version %s and architecture %s give %r "
+            "and %r" % (binary, package, facts["version"], facts["architecture"],
+                        expected_binary, expected_package)
+        )
+    if facts["status"] != "incomplete":
+        raise UsageError(
+            "write always records status: incomplete; run 'finalize' after the "
+            "directory verifies"
+        )
+    binary_path = os.path.join(directory, binary)
+    package_path = os.path.join(directory, package)
+    binary_size = regular_file(binary_path, "release executable").st_size
+    package_size = regular_file(package_path, "Debian package").st_size
+
+    record = dict(facts)
+    record["binary-size"] = str(binary_size)
+    record["binary-sha256"] = sha256_file(binary_path)
+    record["package-size"] = str(package_size)
+    record["package-sha256"] = sha256_file(package_path)
+
+    output = os.path.join(directory, PROVENANCE_BASENAME)
+    if os.path.lexists(output) and not args.overwrite:
+        raise UsageError(
+            "refusing to overwrite existing %s (use --overwrite)" % output
+        )
+    data = "".join("%s: %s\n" % (key, record[key]) for key in FIELDS).encode("ascii")
+    write_atomically(output, data)
+
+    info("provenance: %s" % output)
+    info("binary: %s  %s  %d bytes" % (binary, record["binary-sha256"], binary_size))
+    info("package: %s  %s  %d bytes" % (package, record["package-sha256"], package_size))
+    info("RESULT: PASS (provenance written, status incomplete)")
+    return 0
+
+
+def cmd_finalize(args):
+    directory = os.path.abspath(args.directory)
+    if not os.path.isdir(directory):
+        raise UsageError("artifact directory does not exist: %s" % directory)
+    provenance_path = os.path.join(directory, PROVENANCE_BASENAME)
+    record = read_provenance(provenance_path)
+    if record["status"] == "complete":
+        raise UsageError(
+            "%s already records status: complete; finalize runs once" % provenance_path
+        )
+    if record["status"] != "incomplete":
+        raise Failure("build status is %r, not 'incomplete'" % record["status"])
+
+    # Everything except the status must already hold, including the package
+    # payload and the artifact identities.
+    try:
+        record = verify_directory(
+            directory, args.manifest, allow_incomplete_status=True
+        )
+    except Failure as exc:
+        raise Failure(
+            "finalize refused: the directory does not verify (%s); the record "
+            "stays incomplete" % exc
+        )
+    if args.require_release:
+        require_release_record(record)
+        check_release_source(record, directory, args.repo)
+
+    record["status"] = "complete"
+    data = "".join("%s: %s\n" % (key, record[key]) for key in FIELDS).encode("ascii")
+    write_atomically(provenance_path, data)
+    write_manifest(
+        directory, [record["binary-file"], record["package-file"], PROVENANCE_BASENAME]
+    )
+
+    # The rewritten record and manifest must pass the full check.
+    verify_directory(directory, args.manifest)
+    if args.require_release:
+        require_release_record(record)
+        check_release_source(record, directory, args.repo)
+    info("RESULT: PASS (status complete)")
+    return 0
+
+
+def cmd_verify(args):
+    directory = os.path.abspath(args.directory)
+    if not os.path.isdir(directory):
+        raise UsageError("artifact directory does not exist: %s" % directory)
+
+    record = verify_directory(directory, args.manifest)
+    if args.require_release:
+        require_release_record(record)
+        check_release_source(record, directory, args.repo)
+    elif record["release-candidate"] != "yes":
+        info(
+            "NOTE: the record is not a release candidate "
+            "(release-candidate: %s); pass --require-release to reject it"
+            % record["release-candidate"]
+        )
+    info("RESULT: PASS")
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="nexus-provenance",
+        description=(
+            "Write, finalize and verify a NEXUS build provenance record and its "
+            "SHA256SUMS manifest. Fails closed."
+        ),
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    write = sub.add_parser("write", help="write provenance.txt from a facts file")
+    write.add_argument("--directory", required=True, help="artifact directory")
+    write.add_argument(
+        "--facts", required=True, help="facts file of 'key: value' lines"
+    )
+    write.add_argument(
+        "--overwrite", action="store_true", help="replace an existing provenance.txt"
+    )
+    write.set_defaults(func=cmd_write)
+
+    finalize = sub.add_parser(
+        "finalize", help="verify, then record status complete and rebuild the manifest"
+    )
+    finalize.add_argument("--directory", required=True, help="artifact directory")
+    finalize.add_argument(
+        "--manifest", default=MANIFEST_BASENAME, help="manifest file name"
+    )
+    finalize.add_argument(
+        "--require-release",
+        action="store_true",
+        help="also require the release conditions",
+    )
+    finalize.add_argument(
+        "--repo", default=None, help="Git repository for the release checks"
+    )
+    finalize.set_defaults(func=cmd_finalize)
+
+    verify = sub.add_parser(
+        "verify", help="verify the manifest, artifacts, record and package"
+    )
+    verify.add_argument("--directory", required=True, help="artifact directory")
+    verify.add_argument(
+        "--manifest", default=MANIFEST_BASENAME, help="manifest file name"
+    )
+    verify.add_argument(
+        "--require-release",
+        action="store_true",
+        help="also require clean, tagged release source",
+    )
+    verify.add_argument(
+        "--repo", default=None, help="Git repository for the release checks"
+    )
+    verify.set_defaults(func=cmd_verify)
+    return parser
+
+
+def main(argv):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except UsageError as exc:
+        err(str(exc))
+        return EXIT_ERROR
+    except Failure as exc:
+        err(str(exc))
+        info("RESULT: FAIL")
+        return EXIT_FAIL
+    except BrokenPipeError:
+        return EXIT_FAIL
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

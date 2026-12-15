@@ -1,0 +1,781 @@
+# NEXUS continuous integration (M11.2 / M11.3 Gate B, extended in M11.4B.2C
+# and M11.4F.3).
+#
+# Independent jobs on explicit Ubuntu images: lint, unit tests, release tooling,
+# the WebKit graphical suite on a headless display, and the Ubuntu 24.04 (Noble)
+# compatibility job. There is no artifact upload, no cache, no secret and no
+# publication step.
+#
+# Security contract:
+#   * read-only GITHUB_TOKEN; no job overrides it;
+#   * no secrets, variables, environments or OIDC;
+#   * every third-party action is pinned to a full commit SHA;
+#   * `pull_request_target` is not used, so fork pull requests run untrusted code
+#     only with a read-only token and no secrets.
+#
+# The Rust toolchain is installed with `rustup`, which the runner image already
+# provides, so no third-party toolchain action is needed. The version is the pin
+# in `nexus/rust-toolchain.toml` (1.93.1).
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Least privilege for every job. No job needs more, so none raises it.
+permissions:
+  contents: read
+
+# One run per ref: a new push cancels the previous run of the same ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Formatting and lints, exactly as the repository defines them.
+  # `make lint` runs `cargo fmt --check`, then
+  # `cargo clippy --locked --all-targets --all-features -- -D warnings`, then the
+  # Python and Bash syntax checks. The Makefile prints "SKIPPED" and exits 0 when
+  # `cargo-fmt` or `cargo-clippy` is absent, so this job asserts both exist
+  # before it calls the target.
+  # ---------------------------------------------------------------------------
+  lint:
+    name: lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      # Not in the runner image manifest. Clippy builds every target, including
+      # the graphical test binaries, so it needs the same headers as the tests.
+      - name: Install GTK4, libadwaita and WebKitGTK development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev \
+            libsqlite3-dev \
+            libx11-dev \
+            pkg-config
+
+      - name: Install Rust 1.93.1 with rustfmt and clippy
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal -c rustfmt -c clippy
+          rustup run 1.93.1 rustc --version
+
+      # Run inside `nexus/` so the rustup proxy selects the pinned 1.93.1
+      # toolchain, which is the one `make lint` will use.
+      - name: Assert that rustfmt and clippy are callable
+        working-directory: nexus
+        run: |
+          cargo fmt --version
+          cargo clippy --version
+
+      - name: Run formatting, Clippy and script syntax checks
+        run: make lint
+
+  # ---------------------------------------------------------------------------
+  # The existing headless test suite: 233 tests from `cargo test --locked` in
+  # `nexus/`. The two graphical suites are `harness = false` and print a skip
+  # message without a display; they are not run here.
+  #
+  # Brave is optional on this runner. The discovery test prints its skip line
+  # with `println!`, which libtest captures for a passing test, so a second
+  # step runs that test with `--nocapture`. Absence of Brave then appears in
+  # the hosted log as `chromium_tests: SKIP Brave discovery ...`; Chrome stays
+  # required and fails when it is missing.
+  # ---------------------------------------------------------------------------
+  unit:
+    name: unit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install GTK4, libadwaita and WebKitGTK development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev \
+            libsqlite3-dev \
+            libx11-dev \
+            pkg-config
+
+      - name: Install Rust 1.93.1
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup run 1.93.1 rustc --version
+
+      - name: Show the toolchain in use
+        working-directory: nexus
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Run the headless test suite
+        working-directory: nexus
+        run: cargo test --locked
+
+      - name: Show the optional Brave discovery result
+        working-directory: nexus
+        run: cargo test --locked --test chromium_tests brave_is_discovered_when_installed -- --nocapture
+
+  # ---------------------------------------------------------------------------
+  # The release-tooling suites: provenance (61), release entry point (44),
+  # package builder (55 pass, 2 skipped on this runner: package identity across
+  # filesystems and no non-English locale) and signed-manifest verifier (66).
+  # 226 assertions pass in total. The verifier suite uses disposable GnuPG test
+  # keys only; no production key is read. The suites build only a disposable
+  # toy crate; no project artifact is produced.
+  # ---------------------------------------------------------------------------
+  packaging:
+    name: packaging
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.93.1
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup run 1.93.1 rustc --version
+
+      - name: Assert that the packaging suite prerequisites exist
+        run: |
+          for tool in cargo rustc git python3 dpkg-deb dpkg-shlibdeps gpg gzip tar; do
+            command -v "$tool" >/dev/null || { echo "missing prerequisite: $tool" >&2; exit 1; }
+          done
+
+      - name: Run the release-tooling suites
+        run: make prov-test
+
+  # ---------------------------------------------------------------------------
+  # Ubuntu 24.04 LTS (Noble) compatibility. The other jobs run on 26.04, which is
+  # newer than the oldest distribution NEXUS targets. This job builds the same
+  # source on Noble, packages it with the real packaging script, installs the
+  # package, and starts it on a disposable display until it reaches the
+  # database-ready state. It then closes the window the way a user would and
+  # requires a zero exit code.
+  #
+  # It does not run the Rust test suites: the headless suite needs an installed
+  # Chrome, which this image does not provide, and the graphical suites need a
+  # real browser session. The `unit` job covers the full suite on 26.04.
+  # The package built here is disposable. It is written under $RUNNER_TEMP, it is
+  # never uploaded, and its version `0.1.0-ci` cannot be confused with a release
+  # candidate.
+  # ---------------------------------------------------------------------------
+  noble-compatibility:
+    name: noble-compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Noble build, runtime and headless-display packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config git python3 gpg gzip tar \
+            dpkg-dev fakeroot \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev \
+            libsqlite3-dev \
+            libx11-dev \
+            libgtk-4-1 \
+            libadwaita-1-0 \
+            libwebkitgtk-6.0-4 \
+            libsqlite3-0 \
+            xvfb \
+            xauth \
+            x11-utils \
+            xdotool \
+            wmctrl \
+            openbox \
+            dbus-x11 \
+            procps \
+            fonts-dejavu-core
+
+      - name: Show the distribution and native library versions
+        run: |
+          . /etc/os-release
+          echo "distribution: $PRETTY_NAME ($VERSION_ID)"
+          pkg-config --modversion gtk4 libadwaita-1 webkitgtk-6.0 sqlite3
+
+      - name: Install Rust 1.93.1
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup run 1.93.1 rustc --version
+
+      - name: Assert the pinned toolchain is in use
+        working-directory: nexus
+        run: |
+          rustc --version
+          cargo --version
+          rustc --version | grep -q '^rustc 1\.93\.1 ' || {
+            echo "the pinned toolchain 1.93.1 is not selected" >&2
+            exit 1
+          }
+
+      - name: Build the debug profile
+        working-directory: nexus
+        run: cargo build --locked
+
+      - name: Build the release profile
+        working-directory: nexus
+        run: cargo build --locked --release
+
+      - name: Run the release-tooling suites
+        run: make prov-test
+
+      - name: Build a disposable compatibility package
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/noble-deb"
+          rm -rf "$out"
+          mkdir -p "$out"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            nexus/packaging/build-deb.sh \
+              --binary nexus/target/release/nexus \
+              --version 0.1.0-ci \
+              --out "$out"
+          package="$(ls "$out"/*.deb)"
+          echo "built: $package"
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+
+      - name: Verify the package metadata and payload
+        run: |
+          set -euo pipefail
+          dpkg-deb -f "$PACKAGE" Package Version Depends Section Architecture Installed-Size
+          test "$(dpkg-deb -f "$PACKAGE" Version)" = "0.1.0-ci"
+          test "$(dpkg-deb -f "$PACKAGE" Package)" = "nexus-desktop"
+          extract="$RUNNER_TEMP/noble-extract"
+          rm -rf "$extract"
+          dpkg-deb -x "$PACKAGE" "$extract"
+          packed="$(sha256sum "$extract/usr/bin/nexus" | cut -d' ' -f1)"
+          built="$(sha256sum nexus/target/release/nexus | cut -d' ' -f1)"
+          echo "packaged binary: $packed"
+          echo "built binary:    $built"
+          test "$packed" = "$built"
+          test -f "$extract/usr/share/applications/io.github.kaderraji.Nexus.desktop"
+          for dependency in $(dpkg-deb -f "$PACKAGE" Depends | tr ',' '\n' | sed 's/(.*//' | xargs); do
+            status="$(dpkg-query -W -f='${Status}' "$dependency" 2>/dev/null || true)"
+            case "$status" in
+              "install ok installed") ;;
+              *) echo "declared dependency is not installed: $dependency" >&2; exit 1 ;;
+            esac
+          done
+          echo "every declared dependency is installed on this host"
+
+      - name: Install the package
+        run: |
+          set -euo pipefail
+          sudo dpkg -i "$PACKAGE"
+          dpkg -s nexus-desktop | sed -n '1,12p'
+          dpkg --audit
+          test -x /usr/bin/nexus
+
+      - name: Launch, reach the ready state and shut down cleanly
+        run: |
+          set -euo pipefail
+          export DISPLAY=:99
+          xvfb_log="$RUNNER_TEMP/xvfb.log"
+          openbox_log="$RUNNER_TEMP/openbox.log"
+          log="$RUNNER_TEMP/nexus-launch.log"
+
+          Xvfb :99 -screen 0 1280x800x24 > "$xvfb_log" 2>&1 &
+          xvfb_pid=$!
+
+          # Wait for the X server to accept connections before starting the
+          # window manager. Openbox exits at once when it cannot connect, and
+          # then no EWMH properties appear on the root window.
+          display_ready=0
+          for _ in $(seq 1 60); do
+            if xdotool getdisplaygeometry > /dev/null 2>&1; then display_ready=1; break; fi
+            kill -0 "$xvfb_pid" 2>/dev/null || break
+            sleep 0.5
+          done
+          if [ "$display_ready" -ne 1 ]; then
+            {
+              echo "Xvfb did not become ready on $DISPLAY"
+              cat "$xvfb_log" || true
+            } >&2
+            exit 1
+          fi
+          xdotool getdisplaygeometry
+
+          eval "$(dbus-launch --sh-syntax)"
+
+          # The temporary directory is not uploaded, so the window-manager log
+          # must also appear in the step log.
+          openbox > >(tee "$openbox_log") 2>&1 &
+          wm_pid=$!
+
+          # Bounded wait for EWMH readiness on the same DISPLAY that wmctrl
+          # uses. xprop exits 0 even when a property is absent, so the output
+          # text is checked.
+          wm_ready=0
+          wm_deadline=$((SECONDS + 30))
+          while [ "$SECONDS" -lt "$wm_deadline" ]; do
+            if ! kill -0 "$wm_pid" 2>/dev/null; then
+              echo "openbox exited before it published its window-manager properties" >&2
+              break
+            fi
+            wm_check="$(xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null || true)"
+            client_list="$(xprop -root _NET_CLIENT_LIST 2>/dev/null || true)"
+            supported="$(xprop -root _NET_SUPPORTED 2>/dev/null || true)"
+            if grep -q 'window id # 0x' <<< "$wm_check" &&
+               grep -q 'WINDOW' <<< "$client_list" &&
+               grep -qE '(^|[ ,])_NET_CLIENT_LIST([ ,]|$)' <<< "$supported"; then
+              wm_ready=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$wm_ready" -ne 1 ]; then
+            {
+              echo "the window manager did not become EWMH-ready on $DISPLAY within 30 s"
+              echo "DISPLAY=$DISPLAY"
+              if kill -0 "$wm_pid" 2>/dev/null; then
+                echo "openbox process $wm_pid is alive"
+                ps -o pid,ppid,stat,etime,cmd -p "$wm_pid" || true
+              else
+                echo "openbox process $wm_pid is not running"
+              fi
+              echo "--- openbox log ---"
+              cat "$openbox_log" || true
+              echo "--- root window properties ---"
+              xprop -root || true
+              echo "--- xvfb log ---"
+              cat "$xvfb_log" || true
+            } >&2
+            exit 1
+          fi
+          echo "window manager ready: ${wm_check#*# }"
+
+          nexus > "$log" 2>&1 &
+          app=$!
+          ready=0
+          for _ in $(seq 1 60); do
+            if [ -f "$log" ] && grep -q 'database ready' "$log"; then ready=1; break; fi
+            kill -0 "$app" 2>/dev/null || break
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "startup did not reach the database-ready state" >&2
+            cat "$log" >&2 || true
+            exit 1
+          fi
+          grep 'NEXUS starting' "$log"
+          grep 'database ready' "$log"
+
+          # Bounded wait for the managed window before the close request.
+          window=0
+          for _ in $(seq 1 30); do
+            clients="$(wmctrl -l 2>/dev/null || true)"
+            if grep -q 'NEXUS' <<< "$clients"; then window=1; break; fi
+            kill -0 "$app" 2>/dev/null || break
+            sleep 1
+          done
+          if [ "$window" -ne 1 ]; then
+            {
+              echo "the NEXUS window did not appear in the window-manager client list"
+              wmctrl -l || true
+              cat "$log" || true
+            } >&2
+            exit 1
+          fi
+          wmctrl -l
+          wmctrl -c 'NEXUS'
+          for _ in $(seq 1 30); do
+            kill -0 "$app" 2>/dev/null || break
+            sleep 1
+          done
+          set +e
+          wait "$app"
+          code=$?
+          set -e
+          cat "$log"
+          if [ "$code" -ne 0 ]; then
+            echo "the application exited with $code after a window close" >&2
+            exit 1
+          fi
+          # The stderr log layer writes ANSI colour codes, so the shutdown line
+          # is not a plain substring. Strip the codes before matching it.
+          sed -e 's/\x1b\[[0-9;]*m//g' "$log" | grep -q 'NEXUS exited exit_code=ExitCode(0)'
+          if pgrep -x nexus >/dev/null; then
+            echo "a nexus process survived the shutdown" >&2
+            pgrep -af nexus >&2
+            exit 1
+          fi
+          echo "clean startup and clean shutdown on Noble"
+
+  # ---------------------------------------------------------------------------
+  # The WebKit graphical integration suite: 37 tests that create real GTK
+  # windows and real WebKitGTK web views. They are not part of `cargo test`: the
+  # binary uses `harness = false` and prints a skip line unless it is given
+  # `--ignored`.
+  #
+  # The environment is the one rehearsed in M11.4F.2: one Xvfb at 1280x800x24, no
+  # window manager, no desktop session and no session bus. The suite needs none
+  # of them, and a session bus with portal services delayed Chrome's first page
+  # load past the tests' 20 s budget, so no bus is started here either.
+  #
+  # A zero exit status is not enough on its own. The binary exits 0 after
+  # printing a skip line when `--ignored` is missing, so the step also requires
+  # exactly 37 started tests and the exact summary line `37 test(s) passed`.
+  # ---------------------------------------------------------------------------
+  graphical-webkit:
+    name: graphical-webkit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+        with:
+          persist-credentials: false
+
+      # The runner image provides xvfb already. It does not provide the GTK,
+      # libadwaita and WebKitGTK development packages this suite must compile
+      # against, nor `xdpyinfo`, which proves the display is ready.
+      - name: Install GTK, libadwaita, WebKitGTK and headless-display packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev \
+            libsqlite3-dev \
+            libx11-dev \
+            pkg-config \
+            x11-utils \
+            fonts-dejavu-core
+
+      - name: Install Rust 1.93.1
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal
+          rustup run 1.93.1 rustc --version
+
+      - name: Assert the pinned toolchain is in use
+        working-directory: nexus
+        run: |
+          rustc --version
+          cargo --version
+          rustc --version | grep -q '^rustc 1\.93\.1 ' || {
+            echo "the pinned toolchain 1.93.1 is not selected" >&2
+            exit 1
+          }
+
+      - name: Run the WebKit graphical suite under Xvfb
+        working-directory: nexus
+        run: |
+          set -euo pipefail
+
+          export DISPLAY=:99
+          export WEBKIT_DISABLE_DMABUF_RENDERER=1
+          # No desktop session bus: a portal-equipped bus delays the first page
+          # load past the suite's 20 s budget (M11.4F.2).
+          unset DBUS_SESSION_BUS_ADDRESS
+
+          suite_log="$RUNNER_TEMP/webkit-graphical.log"
+          xvfb_log="$RUNNER_TEMP/xvfb-webkit.log"
+          baseline="$RUNNER_TEMP/webkit-baseline.txt"
+          # The suite's fixtures live in /tmp/nexus-2b2-<label>-<uuid>; that path is
+          # the primary way to recognise a process this job started. The names are
+          # a secondary signal and are only reported for processes that were not
+          # running before Xvfb started.
+          profile_prefix="/tmp/nexus-2b2"
+
+          # One pass over /proc. `comm` is the kernel's own name for the
+          # executable and is truncated to 15 characters, so the match uses the
+          # stable prefix. The test binary must also resolve, through its
+          # executable path or its command line, to this suite; a WebKit child
+          # process is recognised by its own kernel name and by being newer than
+          # the baseline snapshot.
+          probe() {
+            for entry in /proc/[0-9]*; do
+              pid="${entry#/proc/}"
+              [ "$pid" = "$$" ] && continue
+              [ "$pid" = "$PPID" ] && continue
+              comm="$(cat "$entry/comm" 2>/dev/null)" || continue
+              [ -n "$comm" ] || continue
+              case "$comm" in
+                webkit_graphic*)
+                  exe="$(readlink "$entry/exe" 2>/dev/null)" || exe=""
+                  cmdline="$({ tr '\0' ' ' < "$entry/cmdline"; } 2>/dev/null)" || true
+                  case "$exe $cmdline" in
+                    *webkit_graphical*|*"$profile_prefix"-*) printf '%s %s %s\n' "$pid" "$comm" "$exe" ;;
+                  esac
+                  ;;
+                WebKitWebProc*|WebKitNetwork*)
+                  printf '%s %s\n' "$pid" "$comm"
+                  ;;
+              esac
+            done
+          }
+
+          new_processes() {
+            probe | while read -r pid detail; do
+              if ! grep -qx "$pid" "$baseline"; then
+                printf '%s %s\n' "$pid" "$detail"
+              fi
+            done
+          }
+
+          xvfb_pid=""
+          xvfb_exe=""
+
+          # The expected Xvfb executable, resolved canonically. The identity
+          # check below compares `/proc/<pid>/exe` with this exact path, so the
+          # path must come from the same command the job launches, not from a
+          # process name match.
+          resolve_xvfb_exe() {
+            path="$(command -v Xvfb 2>/dev/null)" || path=""
+            [ -n "$path" ] || return 1
+            resolved="$(readlink -f "$path" 2>/dev/null)" || resolved=""
+            [ -n "$resolved" ] || return 1
+            [ -x "$resolved" ] || return 1
+            printf '%s\n' "$resolved"
+          }
+
+          # A background PID is a shell wrapper until the child completes
+          # `execve`. On a hosted runner the read of `/proc/<pid>/exe` can win
+          # that race and return `/usr/bin/bash`, which then never matches the
+          # real Xvfb and makes cleanup refuse to signal its own process
+          # (hosted run 49400951811). So poll until the executable is the
+          # expected Xvfb, with a bounded deadline, and fail closed if it never
+          # appears. Prints the recorded executable on success.
+          establish_xvfb_identity() {
+            pid="$1"
+            expected="$2"
+            attempts="${3:-200}"
+            observed=""
+            i=0
+            while [ "$i" -lt "$attempts" ]; do
+              i=$((i + 1))
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "Xvfb exited before its executable identity was established" >&2
+                return 1
+              fi
+              observed="$(readlink "/proc/$pid/exe" 2>/dev/null)" || observed=""
+              if [ -n "$observed" ] && [ "$observed" = "$expected" ]; then
+                printf '%s\n' "$observed"
+                return 0
+              fi
+              sleep 0.05
+            done
+            echo "the Xvfb executable identity was not established within the startup deadline" >&2
+            echo "expected executable '$expected', last observed '${observed:-unreadable}'" >&2
+            return 1
+          }
+
+          # Print the version of the exact executable used for identity, so the
+          # log proves which binary the job trusts. Xvfb has no `-version`
+          # option, so the version is read from the package that owns this exact
+          # path. A failing probe is reported but does not mask the suite status.
+          print_xvfb_version() {
+            expected="$1"
+            echo "Xvfb executable: $expected"
+            owner="$(dpkg-query -S "$expected" 2>/dev/null)" || owner=""
+            if [ -n "$owner" ]; then
+              pkg="${owner%%:*}"
+              echo "Xvfb package: $owner"
+              version="$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null)" || version=""
+              if [ -n "$version" ]; then
+                echo "Xvfb version: $version (package $pkg owns $expected)"
+              else
+                echo "Xvfb version: the package version could not be read" >&2
+              fi
+            else
+              echo "Xvfb version: no package owns $expected; version not available" >&2
+            fi
+          }
+
+          # A PID is not an identity: the number is reused after the process
+          # exits, and `kill -0` only proves that some process holds the number.
+          # `/proc/<pid>/exe` names the executable of the process that holds the
+          # number now, so it is compared with the executable recorded when this
+          # job started its Xvfb. Returns 0 when the PID is still that Xvfb, 1
+          # when the PID is gone, 2 when the identity cannot be established and
+          # the PID must not be signalled.
+          xvfb_identity() {
+            [ -n "$xvfb_pid" ] || return 1
+            kill -0 "$xvfb_pid" 2>/dev/null || return 1
+            current_exe="$(readlink "/proc/$xvfb_pid/exe" 2>/dev/null)" || current_exe=""
+            # The PID exists but its executable cannot be read: the process
+            # exited between the two checks, or the PID belongs to something we
+            # cannot inspect. Either way it is not ours to signal.
+            [ -n "$current_exe" ] || return 2
+            [ -n "$xvfb_exe" ] || return 2
+            [ "$current_exe" = "$xvfb_exe" ] || return 2
+            return 0
+          }
+
+          cleanup() {
+            status=$?
+            set +e
+            if [ -n "$xvfb_pid" ]; then
+              xvfb_identity
+              identity=$?
+              if [ "$identity" -eq 0 ]; then
+                kill "$xvfb_pid" 2>/dev/null
+                stopped=0
+                for _ in $(seq 1 40); do
+                  if ! kill -0 "$xvfb_pid" 2>/dev/null; then stopped=1; break; fi
+                  sleep 0.25
+                done
+                if [ "$stopped" -ne 1 ]; then
+                  # Re-check the identity before the stronger signal: the PID
+                  # may have been reused while this loop waited.
+                  xvfb_identity
+                  if [ "$?" -eq 0 ]; then
+                    kill -9 "$xvfb_pid" 2>/dev/null
+                    for _ in $(seq 1 40); do
+                      if ! kill -0 "$xvfb_pid" 2>/dev/null; then stopped=1; break; fi
+                      sleep 0.25
+                    done
+                  else
+                    stopped=1
+                  fi
+                fi
+                xvfb_identity
+                if [ "$?" -eq 0 ]; then
+                  echo "cleanup: Xvfb $xvfb_pid did not stop" >&2
+                  echo "--- Xvfb log ---" >&2
+                  cat "$xvfb_log" >&2 || true
+                  exit 1
+                fi
+              elif [ "$identity" -eq 2 ]; then
+                current_exe="$(readlink "/proc/$xvfb_pid/exe" 2>/dev/null)" || current_exe=""
+                echo "cleanup: not signalling PID $xvfb_pid: it is alive but is not the Xvfb this job started" >&2
+                echo "cleanup: expected executable '${xvfb_exe:-not established}', current executable '${current_exe:-unreadable}'" >&2
+              else
+                echo "cleanup: PID $xvfb_pid is already gone; nothing to stop" >&2
+              fi
+            fi
+            # A WebKit process can take a moment to leave after its test ends, so
+            # the check is bounded instead of instant. After ten probes (about
+            # 5 s) a survivor is a real survivor.
+            survivors=""
+            for _ in $(seq 1 10); do
+              survivors="$(new_processes)"
+              [ -z "$survivors" ] && break
+              sleep 0.5
+            done
+            if [ -n "$survivors" ]; then
+              {
+                echo "cleanup: processes started by this job survived:"
+                printf '%s\n' "$survivors"
+              } >&2
+              exit 1
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+
+          probe | awk '{print $1}' | sort -u > "$baseline" || true
+
+          expected_xvfb="$(resolve_xvfb_exe)" || expected_xvfb=""
+          if [ -z "$expected_xvfb" ]; then
+            echo "the Xvfb executable could not be resolved; refusing to start a display it could not verify" >&2
+            exit 1
+          fi
+
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp > "$xvfb_log" 2>&1 &
+          xvfb_pid=$!
+
+          # Record the executable behind the PID this job just started, but only
+          # after the background child has completed `execve`. Without that
+          # record the trap could not prove that it is signalling its own Xvfb,
+          # so the job stops here instead of running unprotected, and the trap
+          # sends no signal because `xvfb_exe` stayed empty.
+          if ! xvfb_exe="$(establish_xvfb_identity "$xvfb_pid" "$expected_xvfb")"; then
+            xvfb_exe=""
+            echo "the Xvfb executable identity could not be established; refusing to run without cleanup protection" >&2
+            echo "--- Xvfb log ---" >&2
+            cat "$xvfb_log" >&2 || true
+            exit 1
+          fi
+          echo "Xvfb $xvfb_pid executable: $xvfb_exe"
+          print_xvfb_version "$expected_xvfb"
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if xdpyinfo > /dev/null 2>&1; then ready=1; break; fi
+            if ! kill -0 "$xvfb_pid" 2>/dev/null; then
+              echo "Xvfb exited before the display became ready" >&2
+              cat "$xvfb_log" >&2 || true
+              exit 1
+            fi
+            sleep 0.5
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "the display on $DISPLAY did not become ready within 30 s" >&2
+            echo "--- Xvfb log ---" >&2
+            cat "$xvfb_log" >&2 || true
+            exit 1
+          fi
+          xdpyinfo | grep -E 'dimensions|number of screens'
+
+          started_at=$SECONDS
+          set +e
+          cargo test --locked --test webkit_graphical -- --ignored --test-threads=1 2>&1 | tee "$suite_log"
+          suite_status=${PIPESTATUS[0]}
+          set -e
+          elapsed=$((SECONDS - started_at))
+          echo "suite exit status: $suite_status, suite duration: ${elapsed}s"
+
+          if [ "$suite_status" -ne 0 ]; then
+            echo "the WebKit graphical suite exited with $suite_status" >&2
+            exit 1
+          fi
+
+          # The harness prints this line and exits 0 when `--ignored` is absent.
+          if grep -q 'graphical tests skipped' "$suite_log"; then
+            echo "the suite printed its skip line; --ignored did not take effect" >&2
+            exit 1
+          fi
+
+          if grep -q 'FAILED' "$suite_log"; then
+            echo "at least one WebKit graphical test reported FAILED" >&2
+            grep -n 'FAILED' "$suite_log" >&2 || true
+            exit 1
+          fi
+
+          started=$(grep -c '^test ' "$suite_log" || true)
+          if [ "$started" -ne 37 ]; then
+            echo "expected 37 WebKit graphical tests to start, saw $started" >&2
+            grep '^test ' "$suite_log" >&2 || true
+            exit 1
+          fi
+
+          if ! grep -Fqx '37 test(s) passed' "$suite_log"; then
+            echo "the suite did not report the exact summary '37 test(s) passed'" >&2
+            tail -n 40 "$suite_log" >&2 || true
+            exit 1
+          fi
+
+          echo "WebKit graphical suite: 37 of 37 passed in ${elapsed}s"

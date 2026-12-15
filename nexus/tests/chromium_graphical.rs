@@ -774,7 +774,11 @@ fn crash_is_distinguished_and_recovery_reuses_the_profile() {
         &home.profile(app.id),
     )
     .unwrap();
-    let killed = home.context.chromium.main_process(app.id).expect("identity");
+    let killed = home
+        .context
+        .chromium
+        .main_process(app.id)
+        .expect("identity");
     signal_main(app.id, &home, "-9");
     assert!(
         wait_state(&home, app.id, AppState::Crashed, Duration::from_secs(20)),
@@ -1286,7 +1290,12 @@ fn a_restart_adopts_without_writing_a_false_crash() {
         &home.profile(app.id),
     )
     .unwrap();
-    let pid = home.context.chromium.main_process(app.id).expect("identity").pid;
+    let pid = home
+        .context
+        .chromium
+        .main_process(app.id)
+        .expect("identity")
+        .pid;
     let before = history(&home, app.id);
     assert_eq!(before.last(), Some(&AppState::Active));
 
@@ -1304,7 +1313,12 @@ fn a_restart_adopts_without_writing_a_false_crash() {
         "the live runtime must be adopted, not left unmanaged"
     );
     assert_eq!(
-        restarted.context.chromium.main_process(app.id).expect("adopted").pid,
+        restarted
+            .context
+            .chromium
+            .main_process(app.id)
+            .expect("adopted")
+            .pid,
         pid,
         "adoption must keep the existing process identity"
     );
@@ -1320,7 +1334,12 @@ fn a_restart_adopts_without_writing_a_false_crash() {
 
     close_window(app.id, &restarted);
     assert!(
-        wait_state(&restarted, app.id, AppState::Unloaded, Duration::from_secs(20)),
+        wait_state(
+            &restarted,
+            app.id,
+            AppState::Unloaded,
+            Duration::from_secs(20)
+        ),
         "the adopted runtime must still end normally, got {:?}",
         restarted.state(app.id)
     );
@@ -1344,7 +1363,11 @@ fn a_restarted_nexus_recovers_a_killed_browser_exactly_once() {
         &home.profile(app.id),
     )
     .unwrap();
-    let killed = home.context.chromium.main_process(app.id).expect("identity");
+    let killed = home
+        .context
+        .chromium
+        .main_process(app.id)
+        .expect("identity");
 
     // External stimulus: the test kills the browser. NEXUS never does.
     let status = Command::new("kill")
@@ -1393,7 +1416,12 @@ fn a_restarted_nexus_recovers_a_killed_browser_exactly_once() {
         .open(&app_again)
         .expect("recover");
     assert!(
-        wait_state(&restarted, app.id, AppState::Active, Duration::from_secs(45)),
+        wait_state(
+            &restarted,
+            app.id,
+            AppState::Active,
+            Duration::from_secs(45)
+        ),
         "recovery never became active, state {:?}",
         restarted.state(app.id)
     );
@@ -1404,7 +1432,11 @@ fn a_restarted_nexus_recovers_a_killed_browser_exactly_once() {
         "recovery must start a new process, not adopt the dead identity"
     );
     assert_eq!(
-        restarted.context.chromium.main_process(app.id).expect("identity"),
+        restarted
+            .context
+            .chromium
+            .main_process(app.id)
+            .expect("identity"),
         running[0].identity,
         "the new runtime is attributed to this profile"
     );
@@ -1478,7 +1510,10 @@ fn an_unverifiable_lock_owner_refuses_the_launch() {
     );
 
     // A second request probes again and is refused again, still without a spawn.
-    home.context.chromium.open(&app).expect("second probe request");
+    home.context
+        .chromium
+        .open(&app)
+        .expect("second probe request");
     assert!(pump_until(Duration::from_secs(15), || !home
         .context
         .chromium
@@ -1675,9 +1710,7 @@ fn m5_observe_host() -> ! {
     );
     fs::write(out.with_extension("ready"), ready).ok();
 
-    let reached = pump_until(Duration::from_secs(60), || {
-        home.state(app_id) == expected
-    });
+    let reached = pump_until(Duration::from_secs(60), || home.state(app_id) == expected);
     let states = history(&home, app_id);
     let result = format!(
         "state={:?}\ntracked={}\nmain={}\ngeneration={}\nhistory={}\n",
@@ -1723,7 +1756,10 @@ fn m5_wait_file(path: &std::path::Path, timeout: Duration) -> bool {
     path.is_file()
 }
 
-fn m5_wait_child(child: &mut std::process::Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+fn m5_wait_child(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
@@ -1853,12 +1889,12 @@ fn m5_one_restart(mode_clean: bool) {
         "process B reported the wrong outcome: {result}"
     );
     let result = m5_kv(&observe_out);
-    assert_eq!(m5_get(&result, "tracked"), "false", "the runtime is released");
-    assert!(m5_get(&result, "history").contains(if mode_clean {
-        "Unloaded"
-    } else {
-        "Crashed"
-    }));
+    assert_eq!(
+        m5_get(&result, "tracked"),
+        "false",
+        "the runtime is released"
+    );
+    assert!(m5_get(&result, "history").contains(if mode_clean { "Unloaded" } else { "Crashed" }));
 
     let _ = fs::remove_dir_all(dir);
 }
@@ -1911,9 +1947,7 @@ fn a_crash_while_nexus_is_offline_is_recorded_as_crashed() {
         "an abrupt end leaves the singleton lock behind"
     );
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline
-        && !processes_of(&profile_dir, Brand::Chrome).is_empty()
-    {
+    while Instant::now() < deadline && !processes_of(&profile_dir, Brand::Chrome).is_empty() {
         std::thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(processes_of(&profile_dir, Brand::Chrome).len(), 0);
@@ -1932,7 +1966,10 @@ fn a_crash_while_nexus_is_offline_is_recorded_as_crashed() {
     let b_status = m5_wait_child(&mut b, Duration::from_secs(30))
         .expect("the restarted host did not classify the offline crash");
     let result = fs::read_to_string(&observe_out).unwrap_or_default();
-    assert!(b_status.success(), "offline crash was not Crashed: {result}");
+    assert!(
+        b_status.success(),
+        "offline crash was not Crashed: {result}"
+    );
     let result = m5_kv(&observe_out);
     assert_eq!(m5_get(&result, "state"), "Crashed");
     assert!(m5_get(&result, "history").contains("Crashed"));
@@ -1971,7 +2008,10 @@ fn a_clean_exit_while_nexus_is_offline_is_recorded_as_unloaded() {
     {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!process::pid_exists(main_pid), "the browser must have exited");
+    assert!(
+        !process::pid_exists(main_pid),
+        "the browser must have exited"
+    );
     assert!(
         fs::symlink_metadata(&lock).is_err(),
         "a clean exit removes the lock"
@@ -1991,7 +2031,10 @@ fn a_clean_exit_while_nexus_is_offline_is_recorded_as_unloaded() {
     let b_status = m5_wait_child(&mut b, Duration::from_secs(30))
         .expect("the restarted host did not classify the clean exit");
     let result = fs::read_to_string(&observe_out).unwrap_or_default();
-    assert!(b_status.success(), "offline clean exit was not Unloaded: {result}");
+    assert!(
+        b_status.success(),
+        "offline clean exit was not Unloaded: {result}"
+    );
     let result = m5_kv(&observe_out);
     assert_eq!(m5_get(&result, "state"), "Unloaded");
     assert!(!m5_get(&result, "history").contains("Crashed"));
@@ -2093,7 +2136,13 @@ fn m7_wait_for_file(path: &Path, timeout: Duration) -> bool {
 
 /// Seeds an `Active` Chromium application with a running isolated browser and
 /// returns it with the prepared profile and the browser child.
-fn m7_seed_running(root: &Path) -> (nexus::models::AppConfig, ChromiumProfile, std::process::Child) {
+fn m7_seed_running(
+    root: &Path,
+) -> (
+    nexus::models::AppConfig,
+    ChromiumProfile,
+    std::process::Child,
+) {
     m7_restore_display();
     let paths = m7_paths(root);
     paths.ensure().unwrap();
@@ -2102,7 +2151,11 @@ fn m7_seed_running(root: &Path) -> (nexus::models::AppConfig, ChromiumProfile, s
     let mut registry = AppRegistry::new(connection, paths.profiles_dir());
     let server = Server::start();
     let app = registry
-        .create_app("M7 Owner", &server.page_url("m7", "store"), BrowserEngine::Chromium)
+        .create_app(
+            "M7 Owner",
+            &server.page_url("m7", "store"),
+            BrowserEngine::Chromium,
+        )
         .unwrap();
     let profile = registry.profile(app.id).unwrap().unwrap();
     let prepared = ChromiumProfile::prepare(registry.profile_store(), app.id, &profile).unwrap();
@@ -2135,9 +2188,7 @@ fn m7_seed_running(root: &Path) -> (nexus::models::AppConfig, ChromiumProfile, s
     if let Some(display) = m7_display() {
         command.env("DISPLAY", display);
     }
-    let browser = command
-        .spawn()
-        .expect("launch the isolated browser");
+    let browser = command.spawn().expect("launch the isolated browser");
     (app, prepared, browser)
 }
 
@@ -2174,7 +2225,10 @@ fn m7_kill(child: &mut std::process::Child, timeout: Duration) {
     let _ = m7_wait_child(child, timeout);
 }
 
-fn m7_wait_child(child: &mut std::process::Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+fn m7_wait_child(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
@@ -2203,10 +2257,15 @@ fn a_second_nexus_process_cannot_own_the_primary_runtime() {
         let mut registry = AppRegistry::new(connection, paths.profiles_dir());
         let server = Server::start();
         let app = registry
-            .create_app("M7 Owner", &server.page_url("m7", "store"), BrowserEngine::Chromium)
+            .create_app(
+                "M7 Owner",
+                &server.page_url("m7", "store"),
+                BrowserEngine::Chromium,
+            )
             .unwrap();
         let profile = registry.profile(app.id).unwrap().unwrap();
-        let prepared = ChromiumProfile::prepare(registry.profile_store(), app.id, &profile).unwrap();
+        let prepared =
+            ChromiumProfile::prepare(registry.profile_store(), app.id, &profile).unwrap();
         let found = discovery::discover_in(Brand::Chrome, &Search::from_environment())
             .expect("Chrome installed");
         prepared
@@ -2257,7 +2316,12 @@ fn a_second_nexus_process_cannot_own_the_primary_runtime() {
     let mut a = m7_spawn(&root, display);
     let a_pid = a.id();
     assert!(
-        m7_wait_for(&root, "primary NEXUS instance acquired", 1, Duration::from_secs(30)),
+        m7_wait_for(
+            &root,
+            "primary NEXUS instance acquired",
+            1,
+            Duration::from_secs(30)
+        ),
         "process A never acquired application ownership"
     );
     assert!(
@@ -2281,13 +2345,19 @@ fn a_second_nexus_process_cannot_own_the_primary_runtime() {
     };
     let before = registry().history(app.id).unwrap();
     assert_eq!(registry().state(app.id).unwrap(), AppState::Active);
-    assert_eq!(processes_of(prepared.user_data_dir(), Brand::Chrome).len(), 1);
+    assert_eq!(
+        processes_of(prepared.user_data_dir(), Brand::Chrome).len(),
+        1
+    );
 
     let mut b = m7_spawn(&root, display);
     let b_pid = b.id();
     let status = m7_wait_child(&mut b, Duration::from_secs(30)).expect("process B did not exit");
     assert!(status.success(), "process B exited with {status:?}");
-    assert_ne!(b_pid, a_pid, "the second instance is a different OS process");
+    assert_ne!(
+        b_pid, a_pid,
+        "the second instance is a different OS process"
+    );
     assert!(
         a.try_wait().unwrap().is_none(),
         "the secondary's exit affected the primary"
@@ -2303,18 +2373,31 @@ fn a_second_nexus_process_cannot_own_the_primary_runtime() {
         "the secondary became a second primary"
     );
     assert!(
-        m7_wait_for(&root, "activation presented the existing dashboard", 1, Duration::from_secs(10)),
+        m7_wait_for(
+            &root,
+            "activation presented the existing dashboard",
+            1,
+            Duration::from_secs(10)
+        ),
         "the secondary's activation was not forwarded to the primary"
     );
 
     // A repeated secondary activation is forwarded again and still starts no
     // second context, scan or browser.
     let mut b2 = m7_spawn(&root, display);
-    let b2_status =
-        m7_wait_child(&mut b2, Duration::from_secs(30)).expect("the repeated secondary did not exit");
-    assert!(b2_status.success(), "the repeated secondary exited with {b2_status:?}");
+    let b2_status = m7_wait_child(&mut b2, Duration::from_secs(30))
+        .expect("the repeated secondary did not exit");
     assert!(
-        m7_wait_for(&root, "activation presented the existing dashboard", 2, Duration::from_secs(10)),
+        b2_status.success(),
+        "the repeated secondary exited with {b2_status:?}"
+    );
+    assert!(
+        m7_wait_for(
+            &root,
+            "activation presented the existing dashboard",
+            2,
+            Duration::from_secs(10)
+        ),
         "the repeated activation was not forwarded to the primary"
     );
     assert_eq!(m7_count(&root, "database ready"), 1);
@@ -2351,7 +2434,12 @@ fn a_second_nexus_process_cannot_own_the_primary_runtime() {
     // primary. This is the ownership-release half of the same guarantee.
     let mut c = m7_spawn(&root, display);
     assert!(
-        m7_wait_for(&root, "primary NEXUS instance acquired", 2, Duration::from_secs(30)),
+        m7_wait_for(
+            &root,
+            "primary NEXUS instance acquired",
+            2,
+            Duration::from_secs(30)
+        ),
         "ownership was not released after the primary exited"
     );
     let c_pid = c.id();
@@ -2434,10 +2522,18 @@ fn a_secondary_cannot_manage_the_runtime_while_the_primary_startup_is_paused() {
         "the primary did not finish initialisation after the barrier"
     );
     assert!(
-        m7_wait_for(&root, "adopted an existing runtime", 1, Duration::from_secs(45)),
+        m7_wait_for(
+            &root,
+            "adopted an existing runtime",
+            1,
+            Duration::from_secs(45)
+        ),
         "the primary did not adopt the runtime exactly once"
     );
-    assert!(a.try_wait().unwrap().is_none(), "the primary exited after release");
+    assert!(
+        a.try_wait().unwrap().is_none(),
+        "the primary exited after release"
+    );
     assert_eq!(m7_count(&root, "database ready"), 1);
     assert_eq!(m7_count(&root, "adopted an existing runtime"), 1);
     assert_eq!(m7_registry(&paths).history(app.id).unwrap(), before);
@@ -2453,9 +2549,12 @@ fn a_secondary_cannot_manage_the_runtime_while_the_primary_startup_is_paused() {
     // Repeated activation after the primary is running still forwards and does
     // not reconcile or adopt a second time.
     let mut b2 = m7_spawn(&root, display);
-    let b2_status =
-        m7_wait_child(&mut b2, Duration::from_secs(30)).expect("the repeated secondary did not exit");
-    assert!(b2_status.success(), "the repeated secondary exited with {b2_status:?}");
+    let b2_status = m7_wait_child(&mut b2, Duration::from_secs(30))
+        .expect("the repeated secondary did not exit");
+    assert!(
+        b2_status.success(),
+        "the repeated secondary exited with {b2_status:?}"
+    );
     assert!(
         m7_wait_for(
             &root,
@@ -2467,7 +2566,10 @@ fn a_secondary_cannot_manage_the_runtime_while_the_primary_startup_is_paused() {
     );
     assert_eq!(m7_count(&root, "database ready"), 1);
     assert_eq!(m7_count(&root, "adopted an existing runtime"), 1);
-    assert_eq!(processes_of(prepared.user_data_dir(), Brand::Chrome).len(), 1);
+    assert_eq!(
+        processes_of(prepared.user_data_dir(), Brand::Chrome).len(),
+        1
+    );
     assert_eq!(m7_registry(&paths).history(app.id).unwrap(), before);
 
     m7_kill(&mut a, Duration::from_secs(15));
@@ -2491,7 +2593,11 @@ fn an_initialization_failure_after_ownership_releases_it_and_retry_is_safe() {
     database::run_migrations(&mut connection).unwrap();
     let mut registry = AppRegistry::new(connection, paths.profiles_dir());
     let app = registry
-        .create_app("M7 Retry", "https://example.test/m7", BrowserEngine::Chromium)
+        .create_app(
+            "M7 Retry",
+            "https://example.test/m7",
+            BrowserEngine::Chromium,
+        )
         .unwrap();
     drop(registry);
     let before = m7_registry(&paths).history(app.id).unwrap();
@@ -2508,7 +2614,10 @@ fn an_initialization_failure_after_ownership_releases_it_and_retry_is_safe() {
         .env("NEXUS_TEST_FAIL_BEFORE_CONTEXT", "1")
         .spawn()
         .expect("spawn the failing primary");
-    assert!(m7_wait_for_file(&barrier.join("ready"), Duration::from_secs(30)));
+    assert!(m7_wait_for_file(
+        &barrier.join("ready"),
+        Duration::from_secs(30)
+    ));
 
     let mut b = m7_spawn(&root, display);
     let status = m7_wait_child(&mut b, Duration::from_secs(30)).expect("process B did not exit");
@@ -2518,7 +2627,10 @@ fn an_initialization_failure_after_ownership_releases_it_and_retry_is_safe() {
 
     fs::write(barrier.join("release"), b"").unwrap();
     let a_status = m7_wait_child(&mut a, Duration::from_secs(15)).expect("process A did not exit");
-    assert!(!a_status.success(), "the injected failure did not end process A");
+    assert!(
+        !a_status.success(),
+        "the injected failure did not end process A"
+    );
     assert_eq!(
         m7_count(&root, "database ready"),
         0,
@@ -2528,7 +2640,12 @@ fn an_initialization_failure_after_ownership_releases_it_and_retry_is_safe() {
 
     let mut c = m7_spawn(&root, display);
     assert!(
-        m7_wait_for(&root, "primary NEXUS instance acquired", 2, Duration::from_secs(30)),
+        m7_wait_for(
+            &root,
+            "primary NEXUS instance acquired",
+            2,
+            Duration::from_secs(30)
+        ),
         "ownership was not released after the failed primary exited"
     );
     assert!(
@@ -2563,7 +2680,10 @@ fn a_database_failure_after_ownership_releases_it_and_retry_is_safe() {
         .env("NEXUS_TEST_START_BARRIER", &barrier)
         .spawn()
         .expect("spawn the failing primary");
-    assert!(m7_wait_for_file(&barrier.join("ready"), Duration::from_secs(30)));
+    assert!(m7_wait_for_file(
+        &barrier.join("ready"),
+        Duration::from_secs(30)
+    ));
 
     let mut b = m7_spawn(&root, display);
     let status = m7_wait_child(&mut b, Duration::from_secs(30)).expect("process B did not exit");
@@ -2572,13 +2692,21 @@ fn a_database_failure_after_ownership_releases_it_and_retry_is_safe() {
 
     fs::write(barrier.join("release"), b"").unwrap();
     let a_status = m7_wait_child(&mut a, Duration::from_secs(15)).expect("process A did not exit");
-    assert!(!a_status.success(), "the database failure did not end process A");
+    assert!(
+        !a_status.success(),
+        "the database failure did not end process A"
+    );
     assert_eq!(m7_count(&root, "database ready"), 0);
 
     fs::remove_dir(paths.database_file()).unwrap();
     let mut c = m7_spawn(&root, display);
     assert!(
-        m7_wait_for(&root, "primary NEXUS instance acquired", 2, Duration::from_secs(30)),
+        m7_wait_for(
+            &root,
+            "primary NEXUS instance acquired",
+            2,
+            Duration::from_secs(30)
+        ),
         "ownership was not released after the database failure"
     );
     assert!(
@@ -2623,7 +2751,10 @@ fn a_reconciliation_failure_after_ownership_keeps_ownership_and_writes_nothing()
         ),
         "the injected reconciliation failure was not observed"
     );
-    assert!(a.try_wait().unwrap().is_none(), "the primary exited on a reconciliation failure");
+    assert!(
+        a.try_wait().unwrap().is_none(),
+        "the primary exited on a reconciliation failure"
+    );
     assert_eq!(
         m7_count(&root, "adopted an existing runtime"),
         0,
@@ -2657,7 +2788,12 @@ fn a_reconciliation_failure_after_ownership_keeps_ownership_and_writes_nothing()
 
     let mut c = m7_spawn(&root, display);
     assert!(
-        m7_wait_for(&root, "primary NEXUS instance acquired", 2, Duration::from_secs(30)),
+        m7_wait_for(
+            &root,
+            "primary NEXUS instance acquired",
+            2,
+            Duration::from_secs(30)
+        ),
         "ownership was not released after the failed primary exited"
     );
     assert!(
@@ -2665,11 +2801,19 @@ fn a_reconciliation_failure_after_ownership_keeps_ownership_and_writes_nothing()
         "the retry did not initialise"
     );
     assert!(
-        m7_wait_for(&root, "adopted an existing runtime", 1, Duration::from_secs(45)),
+        m7_wait_for(
+            &root,
+            "adopted an existing runtime",
+            1,
+            Duration::from_secs(45)
+        ),
         "the retry did not reconcile the runtime"
     );
     assert_eq!(m7_registry(&paths).history(app.id).unwrap(), before);
-    assert_eq!(processes_of(prepared.user_data_dir(), Brand::Chrome).len(), 1);
+    assert_eq!(
+        processes_of(prepared.user_data_dir(), Brand::Chrome).len(),
+        1
+    );
     assert_eq!(
         process::main_process(prepared.user_data_dir(), Brand::Chrome)
             .expect("browser identity")
@@ -2826,7 +2970,12 @@ fn a_separate_dbus_session_cannot_own_the_same_database() {
         "A did not initialise after the barrier"
     );
     assert!(
-        m7_wait_for(&root, "adopted an existing runtime", 1, Duration::from_secs(45)),
+        m7_wait_for(
+            &root,
+            "adopted an existing runtime",
+            1,
+            Duration::from_secs(45)
+        ),
         "A did not adopt the runtime"
     );
     assert_eq!(m7_registry(&paths).history(app.id).unwrap(), before);

@@ -797,14 +797,17 @@ fn downgrade_root(label: &str) -> std::path::PathBuf {
 fn database_stamped(path: &std::path::Path, version: i64) {
     let connection = Connection::open(path).unwrap();
     connection
-        .execute_batch(
-            "CREATE TABLE future_data (id INTEGER PRIMARY KEY, note TEXT NOT NULL);",
+        .execute_batch("CREATE TABLE future_data (id INTEGER PRIMARY KEY, note TEXT NOT NULL);")
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO future_data (note) VALUES ('from a newer build')",
+            [],
         )
         .unwrap();
     connection
-        .execute("INSERT INTO future_data (note) VALUES ('from a newer build')", [])
+        .pragma_update(None, "user_version", version)
         .unwrap();
-    connection.pragma_update(None, "user_version", version).unwrap();
 }
 
 #[test]
@@ -821,7 +824,12 @@ fn a_fresh_database_has_version_zero_and_migrates_to_the_supported_version() {
         database::run_migrations(&mut connection).unwrap(),
         database::SUPPORTED_SCHEMA_VERSION
     );
-    assert_eq!(connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 3);
+    assert_eq!(
+        connection
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
 }
 
 #[test]
@@ -852,7 +860,10 @@ fn an_older_supported_schema_migrates_normally_from_disk() {
 
 fn assert_too_new<T: std::fmt::Debug>(result: Result<T, nexus::error::NexusError>, found: i64) {
     match result {
-        Err(nexus::error::NexusError::SchemaTooNew { found: got, supported }) => {
+        Err(nexus::error::NexusError::SchemaTooNew {
+            found: got,
+            supported,
+        }) => {
             assert_eq!(got, found);
             assert_eq!(supported, 3);
         }
@@ -884,8 +895,14 @@ fn a_newer_schema_is_left_byte_for_byte_unchanged() {
 
     assert!(database::open(&path).is_err());
     // A refused database must not leave journal or WAL files either.
-    assert!(!root.join("nexus.db-wal").exists(), "no WAL file may be created");
-    assert!(!root.join("nexus.db-shm").exists(), "no shm file may be created");
+    assert!(
+        !root.join("nexus.db-wal").exists(),
+        "no WAL file may be created"
+    );
+    assert!(
+        !root.join("nexus.db-shm").exists(),
+        "no shm file may be created"
+    );
 
     let after = std::fs::read(&path).unwrap();
     assert_eq!(before, after, "the refused database must not change");
