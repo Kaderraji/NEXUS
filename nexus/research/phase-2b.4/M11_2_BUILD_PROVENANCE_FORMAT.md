@@ -124,8 +124,18 @@ hash of the executable inside the `.deb`. `finalize` then rewrites the manifest
 and verifies the directory again. A failed `finalize` leaves the record
 incomplete, and a release directory that is incomplete does not verify.
 
-No field records a user name, home directory, hostname, token or environment
-dump. Host and library versions are recorded because they can change the bytes.
+No separate field records a user name, hostname, token or environment dump.
+Host and library versions are recorded because they can change the bytes.
+
+The path-normalisation fields (`remap-path-prefix` and `c-compiler-flags`) do
+record the compiler prefix maps verbatim, including the local source, build,
+Cargo-home and sysroot absolute paths that were mapped away. These paths are
+legitimate build metadata: they let a verifier reproduce the exact remap flags,
+and a local build can therefore contain a user name in its home-directory
+prefix (for example `/home/<name>/...`). The fields must not be edited after the
+build: changing them changes `provenance.txt`, and its hash in `SHA256SUMS`
+must be recomputed and the directory re-verified. Build a candidate from a
+neutral path if the builder's local path must not appear.
 
 ## 3. Verifier
 
