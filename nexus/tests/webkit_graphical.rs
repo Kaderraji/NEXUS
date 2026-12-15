@@ -1060,12 +1060,15 @@ fn process_table() -> Vec<(i32, i32, String)> {
 }
 
 fn descendants(root: i32) -> Vec<i32> {
-    let table = process_table();
+    descendants_in(&process_table(), root)
+}
+
+fn descendants_in(table: &[(i32, i32, String)], root: i32) -> Vec<i32> {
     let mut result = vec![root];
     let mut changed = true;
     while changed {
         changed = false;
-        for (pid, ppid, _) in &table {
+        for (pid, ppid, _) in table {
             if result.contains(ppid) && !result.contains(pid) {
                 result.push(*pid);
                 changed = true;
@@ -1077,12 +1080,403 @@ fn descendants(root: i32) -> Vec<i32> {
 
 fn web_process_pids() -> Vec<i32> {
     let mine = std::process::id() as i32;
-    let tree = descendants(mine);
-    process_table()
+    let table = process_table();
+    let tree = descendants_in(&table, mine);
+    table
         .into_iter()
         .filter(|(pid, _, cmdline)| tree.contains(pid) && cmdline.contains("WebKitWebProcess"))
         .map(|(pid, _, _)| pid)
         .collect()
+}
+
+/// Parse field 22 (`starttime`) from `/proc/<pid>/stat`.
+///
+/// The command name is wrapped in parentheses and can contain spaces or
+/// parentheses, so the fields are counted after the last closing parenthesis.
+/// Field 3 follows that parenthesis, which makes `starttime` token index 19.
+fn parse_proc_stat_start_time(stat: &str) -> Option<u64> {
+    let close = stat.rfind(')')?;
+    stat.get(close + 1..)?
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+fn process_start_time(pid: i32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat_start_time(&stat)
+}
+
+/// One process selected for the crash fixture.
+///
+/// `start_time` is Linux's per-process start tick from `/proc/<pid>/stat`.
+/// It changes when a PID is reused, so it binds the signal to the process
+/// observed in the snapshot, not merely to the PID number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WebKitProcessTarget {
+    pid: i32,
+    ppid: i32,
+    cmdline: String,
+    start_time: u64,
+}
+
+fn descendant_depth(table: &[(i32, i32, String)], root: i32, pid: i32) -> Option<usize> {
+    let mut depth = 0;
+    let mut current = pid;
+    while current != root {
+        depth += 1;
+        let (_, ppid, _) = table.iter().find(|(candidate, _, _)| *candidate == current)?;
+        current = *ppid;
+        if depth > table.len() {
+            return None;
+        }
+    }
+    Some(depth)
+}
+
+/// Capture the one authoritative target snapshot for a crash test.
+///
+/// Only descendants of this test process whose command line identifies a
+/// `WebKitWebProcess` are selected. This function is the only place the
+/// destructive target set is built; signaling never scans for more processes.
+fn web_process_targets() -> Vec<WebKitProcessTarget> {
+    let mine = std::process::id() as i32;
+    let table = process_table();
+    let tree = descendants_in(&table, mine);
+    let mut targets = Vec::new();
+    for (pid, ppid, cmdline) in &table {
+        let pid = *pid;
+        let ppid = *ppid;
+        if !tree.contains(&pid) || !cmdline.contains("WebKitWebProcess") {
+            continue;
+        }
+        let Some(depth) = descendant_depth(&table, mine, pid) else {
+            println!("web process snapshot: skip PID {pid}: process depth is unknown");
+            continue;
+        };
+        match process_start_time(pid) {
+            Some(start_time) => targets.push((
+                depth,
+                WebKitProcessTarget {
+                    pid,
+                    ppid,
+                    cmdline: cmdline.clone(),
+                    start_time,
+                },
+            )),
+            None => println!(
+                "web process snapshot: skip PID {pid}: process gone or start time unreadable"
+            ),
+        }
+    }
+    // Signal the deepest processes first. Killing a bwrap parent reparents its
+    // children, which would make them fail the descendant check below before
+    // they were signaled. Deepest-first keeps every remaining target owned by
+    // this test process when it is validated.
+    targets.sort_by(|(depth_a, target_a), (depth_b, target_b)| {
+        depth_b.cmp(depth_a).then_with(|| target_a.pid.cmp(&target_b.pid))
+    });
+    targets.into_iter().map(|(_, target)| target).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessIdentity {
+    start_time: u64,
+    cmdline: String,
+    is_descendant: bool,
+}
+
+trait ProcessInspector {
+    fn identity(&self, pid: i32, root: i32) -> Option<ProcessIdentity>;
+}
+
+struct ProcfsInspector;
+
+impl ProcessInspector for ProcfsInspector {
+    fn identity(&self, pid: i32, root: i32) -> Option<ProcessIdentity> {
+        // Read the table before the start time: a replacement process has a
+        // different start time and is rejected by the snapshot comparison.
+        let table = process_table();
+        let (_, _, cmdline) = table.iter().find(|(candidate, _, _)| *candidate == pid)?;
+        let is_descendant = descendants_in(&table, root).contains(&pid);
+        let start_time = process_start_time(pid)?;
+        Some(ProcessIdentity {
+            start_time,
+            cmdline: cmdline.clone(),
+            is_descendant,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TargetRejection {
+    Invalid,
+    Gone,
+    IdentityChanged,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SignalReport {
+    signaled: Vec<i32>,
+    rejected: Vec<(i32, TargetRejection)>,
+    signal_failed: Vec<i32>,
+}
+
+/// Signal only the processes in `targets`, after checking each identity.
+///
+/// A PID that is absent, invalid, no longer a descendant, no longer has a
+/// `WebKitWebProcess` command line, or has a different start time is rejected
+/// with a diagnostic and is never signaled. Newly discovered processes are
+/// never considered, because this function does not scan `/proc`.
+fn signal_web_process_targets<I, F>(
+    targets: &[WebKitProcessTarget],
+    root: i32,
+    inspector: &I,
+    mut signal: F,
+) -> SignalReport
+where
+    I: ProcessInspector,
+    F: FnMut(i32) -> bool,
+{
+    let mut report = SignalReport::default();
+    for target in targets {
+        if target.pid <= 0 || target.start_time == 0 {
+            println!(
+                "refusing invalid web process target: pid={} start_time={}",
+                target.pid, target.start_time
+            );
+            report.rejected.push((target.pid, TargetRejection::Invalid));
+            continue;
+        }
+        let Some(identity) = inspector.identity(target.pid, root) else {
+            println!(
+                "skip web process PID {}: process is already gone",
+                target.pid
+            );
+            report.rejected.push((target.pid, TargetRejection::Gone));
+            continue;
+        };
+        if identity.start_time != target.start_time
+            || !identity.is_descendant
+            || !identity.cmdline.contains("WebKitWebProcess")
+        {
+            println!(
+                "refusing web process PID {}: identity changed \
+                 (expected start_time {}, descendant true, WebKitWebProcess command line; \
+                 observed start_time {}, descendant {}, command line {:?}); not signaling",
+                target.pid,
+                target.start_time,
+                identity.start_time,
+                identity.is_descendant,
+                identity.cmdline
+            );
+            report
+                .rejected
+                .push((target.pid, TargetRejection::IdentityChanged));
+            continue;
+        }
+        if signal(target.pid) {
+            println!(
+                "signaled web process PID {} (start_time {})",
+                target.pid, target.start_time
+            );
+            report.signaled.push(target.pid);
+        } else {
+            println!(
+                "failed to signal web process PID {}; not retrying",
+                target.pid
+            );
+            report.signal_failed.push(target.pid);
+        }
+    }
+    report
+}
+
+fn signal_pid(pid: i32) -> bool {
+    Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn kill_web_process_targets(targets: &[WebKitProcessTarget]) -> SignalReport {
+    let root = std::process::id() as i32;
+    signal_web_process_targets(targets, root, &ProcfsInspector, signal_pid)
+}
+
+/// Internal regression checks for the crash fixture's process targeting.
+///
+/// This is marked internal in `TESTS`, so the normal 37-test suite does not
+/// count it. Run it directly with `--exact` to exercise the targeting rules.
+fn process_targeting_regression_checks() {
+    struct FakeInspector(Vec<(i32, ProcessIdentity)>);
+    impl ProcessInspector for FakeInspector {
+        fn identity(&self, pid: i32, _root: i32) -> Option<ProcessIdentity> {
+            self.0
+                .iter()
+                .find(|(candidate, _)| *candidate == pid)
+                .map(|(_, identity)| identity.clone())
+        }
+    }
+
+    fn target(pid: i32, start_time: u64) -> WebKitProcessTarget {
+        WebKitProcessTarget {
+            pid,
+            ppid: 1,
+            cmdline: "/usr/libexec/webkitgtk-6.0/WebKitWebProcess ".into(),
+            start_time,
+        }
+    }
+
+    fn identity(start_time: u64, cmdline: &str, is_descendant: bool) -> ProcessIdentity {
+        ProcessIdentity {
+            start_time,
+            cmdline: cmdline.into(),
+            is_descendant,
+        }
+    }
+
+    let web = "/usr/libexec/webkitgtk-6.0/WebKitWebProcess ";
+
+    // One stable target is signaled; a process visible to the inspector but
+    // absent from the authoritative snapshot is never signaled.
+    let fake = FakeInspector(vec![
+        (100, identity(111, web, true)),
+        (200, identity(222, web, true)),
+    ]);
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(&[target(100, 111)], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert_eq!(report.signaled, vec![100]);
+    assert_eq!(signaled, vec![100]);
+    assert!(report.rejected.is_empty());
+
+    // A PID that disappears before the signal is skipped safely.
+    let fake = FakeInspector(Vec::new());
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(&[target(100, 111)], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert!(signaled.is_empty());
+    assert!(report.signaled.is_empty());
+    assert_eq!(
+        report.rejected,
+        vec![(100, TargetRejection::Gone)]
+    );
+
+    // The same PID with a different start time is a replacement: reject it.
+    let fake = FakeInspector(vec![(100, identity(999, web, true))]);
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(&[target(100, 111)], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert!(signaled.is_empty());
+    assert!(report.signaled.is_empty());
+    assert_eq!(
+        report.rejected,
+        vec![(100, TargetRejection::IdentityChanged)]
+    );
+
+    // Ownership and command-line identity are checked again immediately
+    // before the signal.
+    let fake = FakeInspector(vec![
+        (101, identity(333, web, false)),
+        (102, identity(444, "/bin/bash ", true)),
+    ]);
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(
+        &[target(101, 333), target(102, 444)],
+        42,
+        &fake,
+        |pid| {
+            signaled.push(pid);
+            true
+        },
+    );
+    assert!(signaled.is_empty());
+    assert_eq!(
+        report.rejected,
+        vec![
+            (101, TargetRejection::IdentityChanged),
+            (102, TargetRejection::IdentityChanged)
+        ]
+    );
+
+    // The whole stable set is still signaled.
+    let fake = FakeInspector(vec![
+        (100, identity(111, web, true)),
+        (101, identity(333, web, true)),
+    ]);
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(
+        &[target(100, 111), target(101, 333)],
+        42,
+        &fake,
+        |pid| {
+            signaled.push(pid);
+            true
+        },
+    );
+    assert_eq!(report.signaled, vec![100, 101]);
+    assert_eq!(signaled, vec![100, 101]);
+    assert!(report.rejected.is_empty());
+
+    // Empty and invalid target sets never signal anything.
+    let fake = FakeInspector(Vec::new());
+    let mut signaled = Vec::new();
+    let report = signal_web_process_targets(&[], 42, &fake, |pid| {
+        signaled.push(pid);
+        true
+    });
+    assert_eq!(report, SignalReport::default());
+    assert!(signaled.is_empty());
+
+    let report = signal_web_process_targets(
+        &[target(0, 123), target(55, 0)],
+        42,
+        &fake,
+        |pid| {
+            signaled.push(pid);
+            true
+        },
+    );
+    assert!(signaled.is_empty());
+    assert!(report.signaled.is_empty());
+    assert_eq!(
+        report.rejected,
+        vec![
+            (0, TargetRejection::Invalid),
+            (55, TargetRejection::Invalid)
+        ]
+    );
+
+    // Descendant depth drives the deepest-first order. A missing parent in the
+    // table is reported as unknown rather than a guessed depth.
+    let tree = vec![
+        (1, 0, String::new()),
+        (10, 1, String::new()),
+        (11, 10, String::new()),
+    ];
+    assert_eq!(descendant_depth(&tree, 1, 10), Some(1));
+    assert_eq!(descendant_depth(&tree, 1, 11), Some(2));
+    assert_eq!(descendant_depth(&tree, 1, 99), None);
+
+    // The `/proc/<pid>/stat` parser handles a command name with spaces and
+    // reads field 22 (`starttime`) exactly.
+    assert_eq!(
+        parse_proc_stat_start_time(
+            "123 (WebKit WebPro) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 999"
+        ),
+        Some(987654)
+    );
+    assert_eq!(parse_proc_stat_start_time("not a stat line"), None);
+    assert_eq!(parse_proc_stat_start_time("123 (short) S"), None);
 }
 
 fn pss_kib(pid: i32) -> u64 {
@@ -1105,11 +1499,17 @@ fn pss_tree_kib() -> u64 {
 }
 
 fn kill_web_processes() -> usize {
-    let pids = web_process_pids();
-    for pid in &pids {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
-    }
-    pids.len()
+    let targets = web_process_targets();
+    let report = kill_web_process_targets(&targets);
+    println!(
+        "killed web processes: snapshot={} signaled={} rejected={} failed={} pids={:?}",
+        targets.len(),
+        report.signaled.len(),
+        report.rejected.len(),
+        report.signal_failed.len(),
+        report.signaled
+    );
+    report.signaled.len()
 }
 
 // ---------------------------------------------------------------------------
@@ -1595,14 +1995,31 @@ fn a_crashed_web_process_is_detected_and_recovered_without_losing_the_profile() 
         .borrow()
         .current_token(app.id)
         .expect("the live runtime has a token");
-    let before = web_process_pids();
+    let targets = web_process_targets();
     assert!(
-        !before.is_empty(),
+        !targets.is_empty(),
         "no WebKitWebProcess found under the test process"
     );
+    for target in &targets {
+        println!(
+            "web process target: pid={} ppid={} start_time={} cmdline={:?}",
+            target.pid, target.ppid, target.start_time, target.cmdline
+        );
+    }
 
-    let killed = kill_web_processes();
-    println!("killed web processes: {before:?} ({killed})");
+    let report = kill_web_process_targets(&targets);
+    println!(
+        "killed web processes: snapshot={} signaled={} rejected={} failed={} pids={:?}",
+        targets.len(),
+        report.signaled.len(),
+        report.rejected.len(),
+        report.signal_failed.len(),
+        report.signaled
+    );
+    assert!(
+        !report.signaled.is_empty(),
+        "no WebKitWebProcess was signaled: {report:?}"
+    );
     assert!(
         pump_until(Duration::from_secs(40), || home.state(app.id)
             == AppState::Crashed),
@@ -3304,7 +3721,7 @@ fn download_started_fires_and_the_destination_is_accepted() {
     fs::remove_dir_all(&dir).ok();
 }
 
-const TESTS: [(&str, fn(), bool); 39] = [
+const TESTS: [(&str, fn(), bool); 40] = [
     (
         "child_writes_persistent_state",
         child_writes_persistent_state,
@@ -3313,6 +3730,11 @@ const TESTS: [(&str, fn(), bool); 39] = [
     (
         "child_reads_persistent_state",
         child_reads_persistent_state,
+        true,
+    ),
+    (
+        "process_targeting_regression_checks",
+        process_targeting_regression_checks,
         true,
     ),
     (
