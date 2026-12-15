@@ -5,7 +5,9 @@ Scope: test-side correction of
 `g_applications_download_into_separate_directories` in
 `nexus/tests/webkit_graphical.rs`, validation and controlled fault injection.
 No production download code, timeout, workflow, skip or quarantine was changed.
-No commit, push, hosted CI run, merge, tag or publication was made.
+No commit, push, hosted CI run, merge, tag or publication was made at this gate.
+Later status: the test change was committed in `31f9554`; hosted verification
+is recorded in `M11_4F_3H_HOSTED_VERIFICATION_REPORT.md` (run `49506076958`).
 
 ## 1. Root cause
 
@@ -102,6 +104,8 @@ files are correct, and no temporary artifacts remain.
 
 No production file was modified. The pre-existing uncommitted
 `.github/workflows/ci.yml` change from M11.4F.3D was not touched by this work.
+At this gate neither the test nor the workflow was committed; both were later
+committed together in `31f9554`.
 
 ## 4. Part C: regression validation
 
@@ -181,8 +185,9 @@ or attribution, wrong bytes, missing output and leftover temporary files.
   code.
 - This change is limited to `g_applications_download_into_separate_directories`.
   Other graphical tests that wait on `any_part_file` were not changed.
-- Validation was local only. No hosted CI run, commit, push, merge, tag or
-  publication was performed.
+- At this gate validation was local only. No hosted CI run, commit, push,
+  merge, tag or publication was performed here. Hosted verification is recorded
+  in M11.4F.3H: run `49506076958` on commit `31f9554` passed 37 of 37 tests.
 
 ## 7. Evidence files
 

@@ -4,7 +4,8 @@ Date: 2026-12-14
 Branch: `feat/phase-1-foundation`
 Base commit: `0fba4c6a8c0bada562d24699f435f73a194a1cf1` (`fix(ci): verify Xvfb identity before cleanup`)
 Scope: `.github/workflows/ci.yml`, `graphical-webkit` job, Xvfb startup/identity/cleanup section only.
-Status: local correction complete; identity and cleanup criteria met. Not committed, because one real suite run failed once (section 7). Not pushed. No hosted run, merge, tag or release.
+Status: local correction complete; identity and cleanup criteria met. Not committed, because one real suite run failed once (section 7). Not pushed. No hosted run, merge, tag or release at the time of this gate.
+Later status: the correction and this report were committed in `31f9554` and pushed in M11.4F.3H. Hosted verification of that commit is recorded in `M11_4F_3H_HOSTED_VERIFICATION_REPORT.md` (run `49506076958`). The original local failure in section 7 remains part of the record.
 
 ## 1. Root cause
 
@@ -189,7 +190,7 @@ above proves `cleanup` itself preserves an arbitrary status.
 | Check | Result |
 | --- | --- |
 | `yaml.safe_load` parses the workflow | pass |
-| `bash -n` on every `run:` block, all five jobs | pass, 24 blocks |
+| `bash -n` on every `run:` block, all five jobs | pass, 26 blocks |
 | `git diff --check` | pass |
 | Job list | `lint`, `unit`, `packaging`, `noble-compatibility`, `graphical-webkit` |
 | `on`, `permissions`, `concurrency`, `env` | identical to `HEAD` |
@@ -258,8 +259,10 @@ untracked reports were left in place.
 
 ## 10. Remaining limitations
 
-1. The correction is validated locally only. No hosted run has happened, so the
-   race is not yet observed fixed on the runner that produced it.
+1. At this gate the correction was validated locally only. No hosted run had
+   happened, so the race was not yet observed fixed on the runner that produced
+   it. M11.4F.3H later ran the same correction on hosted run `49506076958`
+   (commit `31f9554`) and it passed; that is separate hosted evidence.
 2. The 10 s startup deadline is a judgement value. A runner that needs longer
    than 10 s to `execve` Xvfb would now fail closed instead of running
    unprotected. That is the intended trade.
@@ -269,7 +272,8 @@ untracked reports were left in place.
    a shadowed `kill` builtin to exercise the reporting path.
 5. Run 1 failed the suite's 20 s `.part` wait. M11.4F.3E shows this is a
    test-side polling race (the `.part` file exists for only a few
-   milliseconds), not load and not the Xvfb path. The test is unchanged.
+   milliseconds), not load and not the Xvfb path. At this gate the test was
+   unchanged; M11.4F.3F later corrected the test-side observation.
 6. The version line depends on `dpkg-query`. On a non-Debian host it prints that
    no package owns the path and continues; it does not fail the job.
 

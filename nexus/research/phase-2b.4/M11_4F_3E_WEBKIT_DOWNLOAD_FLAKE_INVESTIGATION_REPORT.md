@@ -3,7 +3,10 @@
 Date: 2026-12-15
 Scope: read-only investigation of the single failed local WebKit graphical run
 from M11.4F.3D validation, plus controlled local diagnostics and repeat runs.
-No source, test or workflow file was modified. No commit was made.
+No source, test or workflow file was modified. No commit was made at this gate.
+Later status: the recommended test-side correction was implemented in
+M11.4F.3F, committed as `31f9554`, and verified in hosted run `49506076958`
+(M11.4F.3H).
 
 ## 1. Original failure
 
@@ -224,9 +227,11 @@ race.
 ## 6. Stop condition and recommended next step
 
 Per the gate stop condition, no commit was made and the M11.4F.3D changes
-remain uncommitted in the worktree. No source, test, workflow, timeout, skip,
-quarantine or download implementation change was made. No push, hosted CI,
-merge, tag or publication was performed.
+remained uncommitted in the worktree at this gate. No source, test, workflow,
+timeout, skip, quarantine or download implementation change was made here.
+No push, hosted CI, merge, tag or publication was performed here. M11.4F.3F
+later applied the test-side correction, and M11.4F.3H pushed commit `31f9554`
+and verified hosted run `49506076958`.
 
 Recommended next step, with separate authorization: fix the test-side
 observation rather than weakening it. For example, make the test wait for a
