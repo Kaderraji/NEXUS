@@ -160,9 +160,9 @@ sudo apt purge nexus-desktop                         # also keeps user data
 
 `0.1.0-5` is a local, unsigned test candidate built on Ubuntu 26.04. It is not a
 published package and there is no public file to download. It exists only as a
-local build output (for example under `/home/derka/Documents/Proj/nexus-d3-artifacts/0.1.0-5/`
-on the build host). Do not add a download link or an install command for it
-until a signed, authorized release exists.
+local build output on the build host, outside the repository. Do not add a
+download link or an install command for it until a signed, authorized release
+exists.
 
 User data lives in `$XDG_DATA_HOME/nexus` (`~/.local/share/nexus` by default):
 the database, profiles, downloads, icons and the log. Package removal never
